@@ -16,21 +16,26 @@ import (
 
 // State 是一次恢复核对的最小清单，命令行只输出范围、数量、修订和摘要，不含原件和身份凭证。
 type State struct {
-	Bound         bool             `json:"bound"`             // 处理权是否同时匹配当前集群、库名和库对象。
-	WriterID      string           `json:"writer_id"`         // 当前处理权的唯一编号，切换后必须重启进程。
-	Mode          string           `json:"mode"`              // locked 隔离、read 受限查询、ingest 开放接入、open 开放后台。
-	Revisions     map[string]int64 `json:"revisions"`         // 按企业号列出当前授权修订。
-	Pending       int64            `json:"pending"`           // 待核验原件数，含已领取未完成的任务。
-	Held          int64            `json:"held"`              // 等待人工复核的原件数，不会自动重新核验。
-	Agreements    int64            `json:"agreements"`        // 已保存的产品能力声明版本数，含历史声明。
-	ClosedEpochs  int64            `json:"closed_epochs"`     // 已封存的来源生产周期数。
-	Notifications int64            `json:"notifications"`     // 仍需送达或回查的本地通知数。
-	Checkpoints   int64            `json:"checkpoints"`       // 产品分域断点数。
-	Regional      int64            `json:"regional"`          // 区域计划修订数。
-	Evidence      int64            `json:"evidence"`          // 已提交的资产和关系等台账历史条数。
-	Reports       int64            `json:"reports"`           // 报告版本数，包括仍待审批的版本。
-	Verified      bool             `json:"policies_replaced"` // 每个企业都在隔离之后重新提交了完整策略。
-	Digest        string           `json:"digest"`            // 以上字段、未决任务和来源位置的摘要，防止核对后继续变更。
+	AnalysisDomains   int64            `json:"analysis_domains"`   // 有过分析配置的观察域数量，含已暂停的域。
+	AnalysisOriginals int64            `json:"analysis_originals"` // 原始字节仍在管理库的分析件数，不代表当前允许查询。
+	AnalysisHolds     int64            `json:"analysis_holds"`     // 保全中原件数，重建不改变保全工单。
+	AnalysisBatches   int64            `json:"analysis_batches"`   // 清单数，含未完成、已发布和待清理。
+	AnalysisLeases    int64            `json:"analysis_leases"`    // 尚未归还的处理权数量，含到期但未接管的任务。
+	Bound             bool             `json:"bound"`              // 处理权是否同时匹配当前集群、库名和库对象。
+	WriterID          string           `json:"writer_id"`          // 当前处理权的唯一编号，切换后必须重启进程。
+	Mode              string           `json:"mode"`               // locked 隔离、read 受限查询、ingest 开放接入、open 开放后台。
+	Revisions         map[string]int64 `json:"revisions"`          // 按企业号列出当前授权修订。
+	Pending           int64            `json:"pending"`            // 待核验原件数，含已领取未完成的任务。
+	Held              int64            `json:"held"`               // 等待人工复核的原件数，不会自动重新核验。
+	Agreements        int64            `json:"agreements"`         // 已保存的产品能力声明版本数，含历史声明。
+	ClosedEpochs      int64            `json:"closed_epochs"`      // 已封存的来源生产周期数。
+	Notifications     int64            `json:"notifications"`      // 仍需送达或回查的本地通知数。
+	Checkpoints       int64            `json:"checkpoints"`        // 产品分域断点数。
+	Regional          int64            `json:"regional"`           // 区域计划修订数。
+	Evidence          int64            `json:"evidence"`           // 已提交的资产和关系等台账历史条数。
+	Reports           int64            `json:"reports"`            // 报告版本数，包括仍待审批的版本。
+	Verified          bool             `json:"policies_replaced"`  // 每个企业都在隔离之后重新提交了完整策略。
+	Digest            string           `json:"digest"`             // 以上字段、未决任务和来源位置的摘要，防止核对后继续变更。
 }
 
 // Change 由受信本地维护人员按当前清单明确提交。此入口不接受浏览器或机器令牌。
@@ -75,11 +80,17 @@ func inspect(ctx context.Context, tx pgx.Tx) (State, error) {
             (SELECT count(*) FROM security_platform.regional_plans),
             (SELECT count(*) FROM security_platform.inventory_history),
             (SELECT count(*) FROM security_platform.report_revisions),
+            (SELECT count(*) FROM security_platform.analysis_domains),
+            (SELECT count(*) FROM security_platform.analysis_events WHERE original IS NOT NULL),
+            (SELECT count(*) FROM security_platform.analysis_events WHERE hold_ticket IS NOT NULL),
+            (SELECT count(*) FROM security_platform.analysis_batches),
+            (SELECT count(*) FROM security_platform.analysis_domains WHERE lease IS NOT NULL),
             NOT EXISTS (SELECT 1 FROM jsonb_each_text(quarantined_revisions) old
                 LEFT JOIN security_platform.access_policies p ON p.enterprise_id=old.key::uuid
                 WHERE p.revision IS NULL OR p.revision<=old.value::bigint)
         FROM security_platform.service_control WHERE singleton`).Scan(&s.Bound, &s.WriterID, &s.Mode, &s.Revisions,
-		&s.Pending, &s.Held, &s.Agreements, &s.ClosedEpochs, &s.Notifications, &s.Checkpoints, &s.Regional, &s.Evidence, &s.Reports, &s.Verified)
+		&s.Pending, &s.Held, &s.Agreements, &s.ClosedEpochs, &s.Notifications, &s.Checkpoints, &s.Regional, &s.Evidence, &s.Reports,
+		&s.AnalysisDomains, &s.AnalysisOriginals, &s.AnalysisHolds, &s.AnalysisBatches, &s.AnalysisLeases, &s.Verified)
 	if err != nil {
 		return State{}, err
 	}
@@ -91,6 +102,16 @@ func inspect(ctx context.Context, tx pgx.Tx) (State, error) {
         SELECT item FROM (
             SELECT jsonb_build_array('job',receipt_id,processing,attempts,reason)::text item FROM security_platform.connector_jobs
                 WHERE processing IN ('pending','held')
+            UNION ALL SELECT jsonb_build_array('analysis',enterprise_id,domain_id,revision,position,published,
+                current_batch,lease,settings)::text FROM security_platform.analysis_domains
+                JOIN security_platform.analysis_policies USING(enterprise_id,domain_id,revision)
+            UNION ALL SELECT jsonb_build_array('permission',enterprise_id,domain_id,revision,instance_id,sensor,source_revision)::text
+                FROM security_platform.analysis_agreements
+            UNION ALL SELECT jsonb_build_array('observation',enterprise_id,domain_id,receipt_id,first_position,changed_position,
+                object_key,object_revision,active_parts,superseded_position,withdrawn,encode(digest,'hex'),original IS NOT NULL,hold_ticket,
+                extract(epoch FROM expires_at))::text FROM security_platform.analysis_events
+            UNION ALL SELECT jsonb_build_array('batch',enterprise_id,domain_id,batch_id,position,writer_id,cleanup_owner,phase,
+                seal,encode(scope_hash,'hex'))::text FROM security_platform.analysis_batches
             UNION ALL SELECT jsonb_build_array('agreement',enterprise_id,instance_id,revision,access_revision,
                 product_version,domains,max_body_bytes,replay_seconds)::text FROM security_platform.connector_capabilities
             UNION ALL SELECT jsonb_build_array('closed',enterprise_id,instance_id,source_epoch)::text
@@ -159,6 +180,18 @@ const quarantine = `
         WHERE state<>'retired';
     UPDATE security_platform.sessions SET expires_at=least(expires_at,clock_timestamp());
     UPDATE security_platform.connector_cursors SET expires_at=least(expires_at,clock_timestamp());
+    -- 旧备份不能证明分析许可仍有效。为启用的域追加停用修订，回执、原件和保全记录保留供独立核对。
+    WITH disabled AS (
+        INSERT INTO security_platform.analysis_policies(enterprise_id,domain_id,revision,settings)
+        SELECT d.enterprise_id,d.domain_id,d.revision+1,jsonb_build_object('enterprise_id',d.enterprise_id,
+            'domain',d.domain_id,'enabled',false,'rule',jsonb_build_object('revision',d.revision+1))
+        FROM security_platform.analysis_domains d
+        JOIN security_platform.analysis_policies p USING(enterprise_id,domain_id,revision)
+        WHERE (p.settings->>'enabled')::boolean
+        RETURNING enterprise_id,domain_id,revision
+    )
+    UPDATE security_platform.analysis_domains d SET revision=s.revision,position=d.position+1
+        FROM disabled s WHERE d.enterprise_id=s.enterprise_id AND d.domain_id=s.domain_id;
     UPDATE security_platform.report_grants SET revoked_at=clock_timestamp() WHERE revoked_at IS NULL;
     UPDATE security_platform.operation_deliveries SET status='unknown' WHERE status='pending';
     -- 备份之后可能已有撤回。为每个已有目录追加停用版，保留已撤回条目的原依据，其余逐篇撤回。
@@ -210,6 +243,13 @@ func Apply(ctx context.Context, pool *pgxpool.Pool, c Change) (State, error) {
 				return err
 			}
 		}
+		// 查询编号和在途任务只对原处理进程有效。保留原批次清单，换主后按仍在有效期的原件重建。
+		if c.Step == "freeze" || c.Step == "handover" {
+			if _, err := tx.Exec(ctx, `DELETE FROM security_platform.analysis_views;
+                UPDATE security_platform.analysis_domains SET current_batch=NULL,published=0,lease=NULL,lease_until=NULL`); err != nil {
+				return err
+			}
+		}
 		var writer string
 		err = tx.QueryRow(ctx, `UPDATE security_platform.service_control SET bound_database=current_database(),
             bound_oid=(SELECT oid FROM pg_database WHERE datname=current_database()),
@@ -217,6 +257,13 @@ func Apply(ctx context.Context, pool *pgxpool.Pool, c Change) (State, error) {
             changed_at=clock_timestamp() WHERE singleton RETURNING writer_id::text`, mode).Scan(&writer)
 		if err != nil {
 			return err
+		}
+		// 同库换主仍管理同一份历史。单独恢复的库不继承原库的清理许可，不能删去原库的分析行。
+		if c.Step == "handover" {
+			if _, err = tx.Exec(ctx, `UPDATE security_platform.analysis_batches SET cleanup_owner=$1,
+                valid_until=least(valid_until,statement_timestamp()) WHERE coalesce(cleanup_owner,writer_id)=$2`, writer, before.WriterID); err != nil {
+				return err
+			}
 		}
 		if _, err = tx.Exec(ctx, `INSERT INTO security_platform.recovery_history(writer_id,previous_id,mode,ticket,reviewed)
             VALUES($1,$2,$3,$4,$5)`, writer, before.WriterID, mode, c.Ticket, before); err != nil {

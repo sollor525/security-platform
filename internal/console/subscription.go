@@ -9,18 +9,21 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 	"github.com/sollor525/security-platform/internal/access"
+	"github.com/sollor525/security-platform/internal/analysis"
 	"github.com/sollor525/security-platform/internal/inventory"
 	"github.com/sollor525/security-platform/internal/reports"
 )
 
 // changes 是本条订阅最后核实的可见资料。所有时刻采用 UTC，只在服务器内存中作比较。
 type changes struct {
-	inventory  time.Time // 两端均可见的台账和关系的最近发布时间。
-	operations time.Time // 获准域内运营资料的最后变动时间。
-	network    time.Time // 当前采集计划或已收批次的最近变动时间。
-	shares     int64     // 仍在有效期内且有权阅读的报告数量。
-	lastShare  time.Time // 本账号最近一次有效收件授权的时刻。
-	catalog    int64     // 当前单域获准的知识目录修订，无可用目录时为零。
+	analysisScope string    // 获准来源和规则的摘要，只在服务器内比较。
+	analysisBatch string    // 当前可核对的分析批次，失效时为空。
+	inventory     time.Time // 两端均可见的台账和关系的最近发布时间。
+	operations    time.Time // 获准域内运营资料的最后变动时间。
+	network       time.Time // 当前采集计划或已收批次的最近变动时间。
+	shares        int64     // 仍在有效期内且有权阅读的报告数量。
+	lastShare     time.Time // 本账号最近一次有效收件授权的时刻。
+	catalog       int64     // 当前单域获准的知识目录修订，无可用目录时为零。
 }
 
 // visibleChanges 先裁剪权限和观察域，再按领域查变动。查询失败不得复用旧的可见范围。
@@ -64,6 +67,12 @@ func visibleChanges(ctx context.Context, tx pgx.Tx, s access.Scope, domain strin
 	if domain != "" && s.Allows("assistant.read") {
 		err = tx.QueryRow(ctx, `SELECT coalesce(max(revision),0) FROM security_platform.assistant_catalog
             WHERE enterprise_id=$1 AND domain_id=$2`, s.EnterpriseID, domain).Scan(&v.catalog)
+		if err != nil {
+			return changes{}, err
+		}
+	}
+	if domain != "" && s.Allows("analysis.read") {
+		v.analysisScope, v.analysisBatch, err = analysis.Changes(ctx, tx, s, domain)
 		if err != nil {
 			return changes{}, err
 		}
@@ -139,6 +148,12 @@ func (a *api) subscribe(app context.Context, w http.ResponseWriter, r *http.Requ
 		ctx, cancel = context.WithTimeout(r.Context(), 4*time.Second)
 		err := access.WithSubscription(ctx, a.pool, value, check)
 		cancel()
+		// 来源或许可失效时撤下分析资料。普通发布只提示有新版，不替换正在读取的版本。
+		if err == nil && (last.analysisScope != published.analysisScope || last.analysisBatch != "" && published.analysisBatch == "") {
+			if send("analysis_changed") != nil {
+				return
+			}
+		}
 		// 同一轮可能同时撤回知识和分享，两类预览都需要清空。未完成权限复核时不发送任何变化细节。
 		if err == nil && last.catalog != published.catalog {
 			if send("knowledge_changed") != nil {

@@ -44,7 +44,7 @@ func failure(err error, action string) (int, string) {
 	case errors.Is(err, errMissing):
 		return 404, "receipt_unavailable"
 	case errors.Is(err, access.ErrConflict):
-		if action == "connector.negotiate" {
+		if action == "connector.negotiate" || action == "analysis.negotiate" {
 			return 409, "revision_conflict"
 		}
 		return 409, "event_conflict"
@@ -122,6 +122,9 @@ func Handler(pool *pgxpool.Pool) http.Handler {
 	mux.Handle("PUT /integration/v1/capabilities", endpoint(pool, "connector.negotiate"))
 	mux.Handle("POST /integration/v1/events", endpoint(pool, "connector.accept"))
 	mux.Handle("GET /integration/v1/receipts/{receipt}", endpoint(pool, "connector.receipt"))
+	mux.Handle("PUT /integration/v2/capabilities", endpoint(pool, "analysis.negotiate"))
+	mux.Handle("POST /integration/v2/events", endpoint(pool, "analysis.accept"))
+	mux.Handle("GET /integration/v2/receipts/{receipt}", endpoint(pool, "analysis.receipt"))
 	return mux
 }
 
@@ -153,6 +156,12 @@ func endpoint(pool *pgxpool.Pool, action string) http.HandlerFunc {
 					}
 					var first bool
 					reply, first, problem = accept(ctx, tx, s, e, raw)
+					if first {
+						status = http.StatusCreated
+					}
+				case "analysis.accept", "analysis.negotiate", "analysis.receipt":
+					var first bool
+					reply, first, problem = analysisRequest(ctx, tx, s, action, r.PathValue("receipt"), raw)
 					if first {
 						status = http.StatusCreated
 					}

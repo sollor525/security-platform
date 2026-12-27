@@ -1,0 +1,98 @@
+{
+    "events": [
+        {
+            "schema_version": "2.0",
+            "product": "vpp-segw",
+            "instance_id": "edge-gw",
+            "domain": "east-prod",
+            "source_epoch": "export-1",
+            "event_id": "G7",
+            "category": "mapping.observed",
+            "sensor": "gw-1",
+            "source_ref": "ref-G7",
+            "mapping": {
+                "native_id": "G7",
+                "kind": "connection",
+                "revision": 1,
+                "valid_from": "2026-12-20T08:00:00Z",
+                "valid_until": "2026-12-20T08:01:00Z",
+                "from": {
+                    "source": "net-a",
+                    "epoch": "export-1",
+                    "sensor": "point-a",
+                    "connection_id": "C7"
+                },
+                "to": {
+                    "source": "net-b",
+                    "epoch": "export-1",
+                    "sensor": "point-b",
+                    "connection_id": "C8"
+                }
+            }
+        },
+        {
+            "schema_version": "2.0",
+            "product": "host-lab",
+            "instance_id": "host-east",
+            "domain": "east-prod",
+            "source_epoch": "export-1",
+            "event_id": "L12",
+            "category": "mapping.observed",
+            "sensor": "listener-1",
+            "source_ref": "ref-L12",
+            "mapping": {
+                "native_id": "L12",
+                "kind": "listener",
+                "revision": 1,
+                "valid_from": "2026-12-20T08:00:00Z",
+                "valid_until": "2026-12-20T08:01:00Z",
+                "from": {
+                    "source": "net-a",
+                    "epoch": "export-1",
+                    "sensor": "point-a",
+                    "connection_id": "C7"
+                },
+                "listener": {
+                    "host_id": "host-17",
+                    "installation_id": "install-1",
+                    "boot_id": "boot-1",
+                    "namespace": "host-net",
+                    "listener_id": "listener-7",
+                    "service_revision": "12",
+                    "pid": 824,
+                    "start_ticks": 17256
+                }
+            }
+        },
+        {
+            "schema_version": "2.0",
+            "product": "vpp-segw",
+            "instance_id": "edge-gw",
+            "domain": "east-prod",
+            "source_epoch": "export-1",
+            "event_id": "R7",
+            "category": "mapping.observed",
+            "sensor": "gw-1",
+            "source_ref": "ref-R7",
+            "mapping": {
+                "native_id": "R7",
+                "kind": "request",
+                "revision": 1,
+                "valid_from": "2026-12-20T08:00:00Z",
+                "valid_until": "2026-12-20T08:01:00Z",
+                "from": {
+                    "source": "net-a",
+                    "epoch": "export-1",
+                    "sensor": "point-a",
+                    "native_id": "T2"
+                },
+                "to": {
+                    "source": "net-b",
+                    "epoch": "export-1",
+                    "sensor": "point-b",
+                    "native_id": "B9"
+                }
+            }
+        }
+    ]
+}

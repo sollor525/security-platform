@@ -13,6 +13,9 @@ func TestServiceModes(t *testing.T) {
 		locked, read, ingest bool   // 分别是隔离、受限查询和受限接入期间的许可。
 	}{
 		{"configure", true, true, true}, {"access.configure", true, true, true},
+		{"analysis-preserve", true, true, true}, {"analysis.hold", true, true, true}, {"analysis.verify", true, true, true},
+		{"analysis.release", false, false, false}, {"analysis-clean", false, false, false},
+		{"analysis.expire", false, false, false}, {"analysis.purge", false, false, false},
 		{"session.login", false, true, true}, {"session.logout", false, true, true},
 		{"subscription.check", false, true, true}, {"operations.read", false, true, true}, {"sources.read", false, true, true},
 		{"integration", false, false, true}, {"connector.accept", false, false, true},

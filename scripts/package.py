@@ -20,11 +20,20 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT = "build/security-platform-linux.tar.gz"
 MIB = 1024 * 1024
 MAX_ARCHIVE = 64 * MIB
-PROGRAMS = ("build/platform", "build/collector", "build/rehearsal")
+PROGRAMS = ("build/platform", "build/collector", "build/rehearsal", "build/analysis-adapter")
 WEB = ("web/dist/index.html", "web/dist/assets/console.js", "web/dist/assets/console.css")
 
 # 仅允许核对过的合成样例。即使文件名相同，也不能把本地替换过的配置和数据带入试用包。
 EXAMPLES = {
+    "examples/analysis/config.json": "26080a3680687ae3b30c155dae4f10154517a509226049b6b8359d8341d5c6d6",
+    "examples/analysis/events.json": "e355e61b54d9241d466d94cc1b16d7874b7168e8b6cdb2f80f87f0851aeed538",
+    "examples/analysis/late.json": "8a0c339e79d1175ad4f31c8d1a7c765157a7aca372a45dbed0dd48e56eafc734",
+    "examples/analysis/mapping-rule.json": "196a2d0be9de5cb3f32377204c16c61482dbce91577d1e16e8afc57e74820473",
+    "examples/analysis/mapping.json": "da82627ccbea3540bf2f233393ce7dfcb108f2a55b138052063fae75160ec232",
+    "examples/analysis/rule.json": "1e0b391bad2ec3d09488268754cfb38fbb9e240bae1538063069138a6959e1fd",
+    "examples/analysis/ndr-ng/alerts.json": "99a42a46dfdf17e4dbbb64faf826cfc0a3b171921f810586a3265504ee50472c",
+    "examples/analysis/ndr-ng/config.json": "4e53f485c0a48294eacd06d7cc795765fd81db6ddd8cad8dd80e88c8d15dbf8e",
+    "examples/analysis/ndr-ng/transactions.json": "60da3624d041154c85855a263cc5eeb8f93a1385b5f5a6e477edc67e258fec93",
     "examples/access.json": "0900a797f46bfa65ab7a5f86d10af59647c86b5e075f47c537a12db812664bb6",
     "examples/inventory.json": "1d107336caca4f225eab305ee1984d54fa594ac3602b2e2671d736048d399d40",
     "examples/knowledge.json": "c4c4b5f46c6093be710121350fda23ebdf02f62925b836f56157fc2a39cd83ac",
@@ -45,7 +54,7 @@ GO = {
     "golang.org/x/text",
 }
 FRONTEND = {"vue", "@vue/reactivity", "@vue/runtime-core", "@vue/runtime-dom", "@vue/shared", "@lucide/vue", "vite"}
-INPUTS = {*PROGRAMS, *WEB, *EXAMPLES, "docs/OFFLINE.md", "docs/openapi.json"}
+INPUTS = {*PROGRAMS, *WEB, *EXAMPLES, "docs/OFFLINE.md", "docs/openapi.json", "docs/analysis-openapi.json", "docs/ANALYSIS_ADAPTER.md"}
 LICENSES = {name: f"licenses/{name}/LICENSE" for name in GO | FRONTEND | {"go"}}
 CONTENTS = INPUTS | set(LICENSES.values()) | {"VERSIONS.json", "SHA256SUMS"}
 
@@ -84,7 +93,7 @@ def go(*args):
 
 
 def dependencies(files):
-    """从三个程序及页面锁文件取得实际依赖版本，向本次清单加入对应的原始许可。"""
+    """从四个程序及页面锁文件取得实际依赖版本，向本次清单加入对应的原始许可。"""
     env = json.loads(go("env", "-json", "GOVERSION", "GOROOT", "GOMODCACHE"))
     versions = {"go": env["GOVERSION"]}
     files[LICENSES["go"]] = read(Path(env["GOROOT"]) / "LICENSE")
@@ -143,6 +152,7 @@ def manifest(files, versions):
         "target": "linux/amd64",
         "database": "PostgreSQL 16",
         "api": json.loads(files["docs/openapi.json"])["info"]["version"],
+        "analysis_api": json.loads(files["docs/analysis-openapi.json"])["info"]["version"],
         "dependencies": versions,
     }
     return (json.dumps(result, sort_keys=True, indent=4) + "\n").encode()

@@ -32,6 +32,8 @@ class PackageTest(unittest.TestCase):
                 path.chmod(0o755)
             elif name in package.EXAMPLES:
                 path.write_bytes((package.ROOT / name).read_bytes())
+            elif name == "docs/analysis-openapi.json":
+                path.write_text('{"info":{"version":"2.0"}}')
             elif name == "docs/openapi.json":
                 path.write_text('{"info":{"version":"1.0"}}')
             else:
@@ -104,7 +106,7 @@ class PackageTest(unittest.TestCase):
         run.assert_not_called()
 
     def test_trial_stream(self):
-        """用真实 tar 和 sha256sum 校验标准输入解包。三个程序使用替身，不接触数据库。"""
+        """用真实 tar 和 sha256sum 校验标准输入解包。四个程序使用替身，不接触数据库。"""
         run = trial.subprocess.run
         scripts = self.root / "scripts"
         scripts.mkdir()
@@ -125,7 +127,8 @@ class PackageTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             package.deliver(package.DEFAULT, False)
             for option in ("--business", "--contract"):
-                samples = [b'{"checked":20,"offline":true}', b'{"read_only":true,"simulated_requests":0}']
+                samples = [b'{"checked":20,"offline":true}', b'{"read_only":true,"simulated_requests":0}',
+                           b'{"events":[{},{},{}]}']
                 with self.subTest(option=option), patch.object(trial.subprocess, "run", side_effect=check_command) as calls, \
                         patch.object(trial.subprocess, "check_output", side_effect=samples):
                     trial.check_trial(self.output, option == "--contract")
@@ -143,7 +146,7 @@ class PackageTest(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
     def test_offline_programs(self):
-        """三个程序分别核对离线构建选项，防止收入依赖本机 C 库或带有源码目录的开发程序。"""
+        """四个程序分别核对离线构建选项，防止收入依赖本机 C 库或带有源码目录的开发程序。"""
         for name in package.PROGRAMS:
             for field in ("CGO_ENABLED=0", "-trimpath=true"):
                 with self.subTest(name=name, field=field):

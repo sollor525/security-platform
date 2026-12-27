@@ -43,6 +43,10 @@ func TestCommands(t *testing.T) {
 	for _, args := range [][]string{
 		{"import", "inventory", "batches.json"}, {"import", "knowledge", "knowledge.json"},
 		{"configure", "local.json"}, {"recovery"}, {"recovery", "-file", "step.json"}, {"worker", "-once"},
+		{"analysis-configure", "-file", "analysis.json"}, {"analysis-init"}, {"analysis-preserve", "-file", "hold.json"},
+		{"analysis-worker", "-enterprise", "example", "-domain", "east-prod"},
+		{"analysis-worker", "-enterprise", "example", "-domain", "east-prod", "-once", "-rebuild"},
+		{"analysis-clean", "-enterprise", "example", "-domain", "east-prod"},
 		{"regional-configure", "-file", "plan.json"}, {"retention", "-file", "rules.json"},
 		{"regional-import", "-file", "sample.json", "-enterprise", "example", "-source", "local"},
 		{"integration", "-listen", "127.0.0.1:0", "-cert", "server.crt", "-key", "key", "-ca", "ca.crt"},
@@ -54,6 +58,10 @@ func TestCommands(t *testing.T) {
 	for _, args := range [][]string{
 		{"import", "unknown", "bad.json"}, {"import", "page", ""}, {"configure", "  "},
 		{"regional-import", "-file", "f", "-source", "s"}, {"regional-configure"}, {"retention"},
+		{"analysis-init", "-once"}, {"analysis-configure"}, {"analysis-preserve", "-file", " "},
+		{"analysis-worker", "-domain", "east-prod"}, {"analysis-clean", "-enterprise", "example"},
+		{"analysis-worker", "-enterprise", "example", "-domain", "east-prod", "-rebuild"},
+		{"analysis-clean", "-enterprise", "example", "-domain", "east-prod", "-once"},
 		{"worker", "extra"}, {"integration", "-listen", "127.0.0.1:0"},
 		{"integration", "-listen", "0.0.0.0:8443", "-cert", "c", "-key", "k", "-ca", "ca"},
 	} {

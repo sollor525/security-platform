@@ -1,0 +1,27 @@
+{
+    "items": [
+        {
+            "id": "42",
+            "ts_ns": "1797753600123000123",
+            "kind": "signature",
+            "ndr_rule": {
+                "id": "ndr:DEMO_ORDER",
+                "release": "7",
+                "field": "request.uri",
+                "direction": "request",
+                "delivery_id": "cccccccccccccccccccccccccccccccccccccccccccccccc",
+                "txn_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "severity": 3,
+                "transport": "tls"
+            },
+            "transport": "tls",
+            "has_http_request": true,
+            "has_http_response": false,
+            "has_pcap": false
+        }
+    ],
+    "total": 1,
+    "snapshot": "redacted",
+    "as_of_ns": "1797753601000000000",
+    "coverage": "unknown"
+}

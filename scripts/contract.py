@@ -12,9 +12,9 @@ from referencing import Registry
 class Contract:
     """每轮验收只读一份接口文档。并发重投共用计数，校验结束后不保留请求和响应。"""
 
-    def __init__(self):
+    def __init__(self, filename="openapi.json"):
         """检查公开接口的数据定义和所有内嵌示例。定义错误时在创建测试库前停止。"""
-        spec = json.loads((Path(__file__).resolve().parents[1] / "docs/openapi.json").read_bytes())
+        spec = json.loads((Path(__file__).resolve().parents[1] / "docs" / filename).read_bytes())
         if spec["openapi"] != "3.1.0":
             raise ValueError("当前验收只支持 OpenAPI 3.1.0")
         self.components = spec["components"]  # 只允许引用本文件中的数据定义。
@@ -45,8 +45,8 @@ class Contract:
     def check(self, path, method, request, status, response):
         """只比对公开协议中的调用。拒绝测试可故意使用不合规输入，此时仍核对错误响应。"""
         path = path.split("?")[0]
-        if path.startswith("/integration/v1/receipts/"):
-            path = "/integration/v1/receipts/{receipt}"
+        if path.startswith(("/integration/v1/receipts/", "/integration/v2/receipts/")):
+            path = path.rsplit("/", 1)[0] + "/{receipt}"
         if path not in self.paths:
             return
         method = method.lower()

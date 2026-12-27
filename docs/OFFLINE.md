@@ -1,10 +1,10 @@
 # Linux 离线试用包
 
-本机开发版供隔离试用。包内有三个程序、工作台页面、合成样例、[接口说明](openapi.json)、本指南、版本清单和依赖许可。默认不启用产品、采集来源或模型。只使用专用空库，切勿指向生产环境。
+本机开发版供隔离试用。包内有四个程序、工作台页面、合成样例、[基础接口](openapi.json)、[分析接口](analysis-openapi.json)、[离线转换指南](ANALYSIS_ADAPTER.md)、本指南、版本清单和依赖许可。默认不启用产品、采集来源、分析库或模型。只使用专用空库，切勿指向生产环境。
 
 ## 在构建机生成
 
-从源码仓库根目录执行。先按开发文档完成三个 Go 程序和网页构建，保留对应 Go 工具链、模块缓存和 `web/node_modules`。脚本逐个核对 `CGO_ENABLED=0` 和 `-trimpath`，避免程序依赖构建机的 C 运行库或带入源码路径。打包用 Python 3.8 或更高版本和本机 Go，不下载依赖。仅核对已有包时只需 Python 和此脚本。
+从源码仓库根目录执行。先按开发文档完成四个 Go 程序和网页构建，保留对应 Go 工具链、模块缓存和 `web/node_modules`。脚本逐个核对 `CGO_ENABLED=0` 和 `-trimpath`，避免程序依赖构建机的 C 运行库或带入源码路径。打包用 Python 3.8 或更高版本和本机 Go，不下载依赖。仅核对已有包时只需 Python 和此脚本。
 
 ```sh
 python3 -B scripts/package.py
@@ -17,7 +17,7 @@ python3 -B scripts/package.py --verify
 
 ## 在目标机校验
 
-准备 Linux x86-64、GNU tar、sha256sum、Python 3.8 或更高版本和支持现代 JavaScript 的浏览器。三个程序按开发说明静态链接，无需安装 Go 或 Node.js。中心另需本机 PostgreSQL 16 和获准的独立数据库。包内不附数据库、证书、口令、源码或构建工具。预留解包空间和额外的数据库空间。
+准备 Linux x86-64、GNU tar、sha256sum、Python 3.8 或更高版本和支持现代 JavaScript 的浏览器。四个程序按开发说明静态链接，无需安装 Go 或 Node.js。中心另需本机 PostgreSQL 16 和获准的独立数据库。包内不附数据库、证书、口令、源码或构建工具。预留解包空间和额外的数据库空间。
 
 在包所在目录执行，按实际文件名设置 `bundle`。运行 `read` 时单独输入收到的 64 位十六进制摘要。任何一步失败都停止，不要运行未核对的程序或向已有目录解包。
 
@@ -73,6 +73,14 @@ build/platform serve
 ```
 
 4. 用本机浏览器打开[工作台](http://127.0.0.1:8080/)，点击“登录工作台”。输入企业号 `11111111-1111-4111-8111-111111111111`、账号 `reviewer` 和刚才设置的对应口令。选 `east-prod`，在资产中心查找 `host-17`，在“安全事件”的“风险覆盖”核对完整覆盖为 2/5。若 8080 被占用，可改用 `build/platform serve -listen 127.0.0.1:8081`，浏览器同步改端口。
+
+## 可选的分析试用
+
+无需数据库即可按[离线转换指南](ANALYSIS_ADAPTER.md)转换两份合成分页。需要联查时，另备仅在本机运行的 ClickHouse，已验证版本为 26.8.78.4。各进程分别设置 `SP_CLICKHOUSE_URL`（数字回环地址及端口）、`SP_CLICKHOUSE_USER`、`SP_CLICKHOUSE_PASSWORD`。维护身份运行 `build/platform analysis-init` 建表，人员入口只给查询权限，发布任务只给查询和写入权限。
+
+[分析设置样例](../examples/analysis/config.json)依赖另行登记的 `net-a` 与 `net-b` 产品、两张独立证书和 `east-prod` 权限。给人员授予 `analysis.read`，逐项决定是否还允许查看出处和下载。完成登记后执行 `build/platform analysis-configure -file examples/analysis/config.json`。来源按[2.0 协议](analysis-openapi.json)分别协商并逐件交付[样例](../examples/analysis/events.json)中的事件。只向证书绑定的本机产品入口交付。
+
+设置 `enterprise` 为本企业编号。运行 `build/platform analysis-worker -enterprise "$enterprise" -domain east-prod -once`。用只读分析库身份启动 `serve` 后，在工作台查看事务和告警。独立试用结束前先核查保全工单，再由维护身份运行 `build/platform analysis-clean -enterprise "$enterprise" -domain east-prod` 清理已到期且未保全的原件和不可读的旧版本。
 
 ## 停止与回退
 

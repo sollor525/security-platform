@@ -1,0 +1,41 @@
+{
+    "revision": 2,
+    "primary_source": "net-a",
+    "primary_sensor": "point-a",
+    "trusted": [
+        {
+            "source": "net-a",
+            "sensor": "point-a",
+            "scope": "order-service"
+        },
+        {
+            "source": "net-b",
+            "sensor": "point-b",
+            "scope": "order-service"
+        }
+    ],
+    "max_skew_ms": 100,
+    "window_seconds": 300,
+    "min_facts": 2,
+    "min_sources": 2,
+    "mappers": [
+        {
+            "source": "edge-gw",
+            "sensor": "gw-1",
+            "scope": "order-service",
+            "kind": "connection"
+        },
+        {
+            "source": "edge-gw",
+            "sensor": "gw-1",
+            "scope": "order-service",
+            "kind": "request"
+        },
+        {
+            "source": "host-east",
+            "sensor": "listener-1",
+            "scope": "order-service",
+            "kind": "listener"
+        }
+    ]
+}

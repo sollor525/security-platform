@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sollor525/security-platform/internal/analysis"
 	"github.com/sollor525/security-platform/internal/control"
 	"github.com/sollor525/security-platform/internal/storage"
 )
@@ -80,7 +81,7 @@ func respond(w http.ResponseWriter, code int, mime string, body []byte) {
 }
 
 // Serve 启动人员管理入口。页面加载失败不监听，数据库故障仍可访问状态页。
-func Serve(ctx context.Context, addr netip.AddrPort, web string, pool *pgxpool.Pool) error {
+func Serve(ctx context.Context, addr netip.AddrPort, web string, pool *pgxpool.Pool, reader analysis.Reader) error {
 	routes, err := handler(web, func(ctx context.Context) error {
 		if err := storage.Check(ctx, pool); err != nil {
 			return err
@@ -90,7 +91,7 @@ func Serve(ctx context.Context, addr netip.AddrPort, web string, pool *pgxpool.P
 	if err != nil {
 		return err
 	}
-	routes.Handle("/api/v1/", management(ctx, pool))
+	routes.Handle("/api/v1/", management(ctx, pool, reader))
 	return listen(ctx, addr, routes, nil)
 }
 

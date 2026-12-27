@@ -1,0 +1,22 @@
+{
+    "instance_id": "net-a",
+    "source_epoch": "export-1",
+    "domain": "east-prod",
+    "sensor": "point-a",
+    "transaction_transports": [
+        "tcp",
+        "tls"
+    ],
+    "alert_time_verified": true,
+    "signatures": [
+        {
+            "id": "ndr:DEMO_ORDER",
+            "release": "7",
+            "levels": {
+                "3": "high"
+            },
+            "verified": true,
+            "transaction_reference": true
+        }
+    ]
+}

@@ -12,17 +12,19 @@ go mod verify
 CGO_ENABLED=0 go build -trimpath -buildvcs=false -o build/platform ./cmd/platform
 CGO_ENABLED=0 go build -trimpath -buildvcs=false -o build/collector ./cmd/collector
 CGO_ENABLED=0 go build -trimpath -buildvcs=false -o build/rehearsal ./cmd/rehearsal
+CGO_ENABLED=0 go build -trimpath -buildvcs=false -o build/analysis-adapter ./cmd/analysis-adapter
 npm --prefix web run build
 ```
 
-本地依赖齐全后可用 `GOTOOLCHAIN=local GOPROXY=off` 限制 Go 只使用已安装的工具链和模块，必要时用 `npm --prefix web ci --offline` 从本机缓存重新安装。上述三个程序用纯 Go 构建，去除本机源码路径。竞态测试需要 C 工具链，保留默认环境。页面构建先做 TypeScript 类型检查，再生成离线资源。日常重试复用 `build/`、`web/dist/` 和既有缓存，不要为每次测试另建一整套输出。
+本地依赖齐全后可用 `GOTOOLCHAIN=local GOPROXY=off` 限制 Go 只使用已安装的工具链和模块，必要时用 `npm --prefix web ci --offline` 从本机缓存重新安装。上述四个程序用纯 Go 构建，去除本机源码路径。竞态测试需要 C 工具链，保留默认环境。页面构建先做 TypeScript 类型检查，再生成离线资源。日常重试复用 `build/`、`web/dist/` 和既有缓存，不要为每次测试另建一整套输出。
 
 | 路径 | 职责和运行条件 |
 | --- | --- |
-| `cmd/platform` → `build/platform` | 中心程序。迁移、配置和导入为一次性命令。`serve` 管理页面，`integration` 独立受理机器请求，`worker` 核验入库任务和本地通知。各进程独立使用 PostgreSQL 连接池，每池最多 8 个连接 |
+| `cmd/platform` → `build/platform` | 中心程序。迁移、配置和导入为一次性命令。`serve` 管理页面，`integration` 独立受理机器请求，`worker` 核验入库任务和本地通知。`analysis-worker` 单独向 ClickHouse 发布一个观察域的结果。各进程独立使用 PostgreSQL 连接池，每池最多 8 个连接 |
 | `web/src` → `web/dist` | Vue 工作台。启动时中心只读取首页、`assets/console.js` 和 `assets/console.css`。修改页面后重新构建并重启管理入口。运行时无需 Node.js、线上脚本或第三方字体 |
 | `cmd/collector` → `build/collector` | 校验采样、计算速率与队列管理均可离线运行。只有显式执行 `deliver` 才向本机中心提交队首一批。无需数据库，不联系设备 |
 | `cmd/rehearsal` → `build/rehearsal` | [离线审批演练](REHEARSAL.md)。只读入合成场景并输出结果，不会给产品下发动作 |
+| `cmd/analysis-adapter` → `build/analysis-adapter` | [离线转换](ANALYSIS_ADAPTER.md)已获准的事务和签名告警分页，不连接产品或数据库 |
 | `internal/`、`examples/`、`scripts/` | 各业务包和同目录 Go 测试、合成样本、隔离运行和浏览器验证脚本。数据库变更放在 `internal/storage/migrations/`，发布过的脚本只能顺序追加 |
 
 ## 本机运行
@@ -63,9 +65,11 @@ python3 -B scripts/smoke.py --test-storage --race --business --recovery
 普通 Go 测试会跳过未指定专库的集成用例。请用 `smoke.py` 准备隔离实例，勿将 `SP_TEST_DATABASE_URL` 或 `SP_TEST_RECOVERY_DATABASE_URL` 指向已有库。将 PostgreSQL 的 `bin` 目录加入 `PATH` 或设置 `PG_BINDIR`。普通用户直接运行，root 运行时由 `runuser` 让 `nobody` 启动数据库，需保证该用户可读取相关依赖并执行数据库工具。脚本只连接 `/tmp` 下私有目录内的套接字，不继承外部数据库连接配置。结束时回收进程、数据、临时证书和备份，未确认停库时会保留路径并报错。
 
 - 不加参数时检查空库拒绝启动、迁移重试、静态资源、入口隔离、断库重连与正常退出。
-- `--test-storage` 为每个带数据库用例的 Go 包新建专用库，`--race` 同时启用竞态检测。`--business` 另验独立建档、机器证书、收件、离线补交、权限和业务流程。
+- `--test-storage` 为每个带 PostgreSQL 用例的 Go 包新建专用库，`--race` 同时启用竞态检测。`--business` 另验独立建档、机器证书、收件、离线补交、权限和业务流程。
 - `--contract` 在业务检查中按 [OpenAPI 3.1](openapi.json) 校验内嵌示例、成功请求和实际响应。发生预期拒绝时只核对错误响应。每个公开操作必须至少有一次成功调用。校验只解析本地引用，不下载外部定义。使用这一选项时，测试用 Python 环境需提前准备 `openapi-schema-validator==0.6.3`、`jsonschema==4.23.0` 和 `referencing==0.35.1` 及其依赖。用 `python3 -B scripts/smoke.py --contract` 单独复核。默认验收和运行程序不需要这些库。
 - `--browser`、`--capacity`、`--recovery` 均包含业务检查。它们分别增加浏览器回归、容量测量和备份恢复。后两项使用的计时口径见[验收记录](VALIDATION.md)。容量测量更新 `build/measurement.json`，已有非本脚本产物时拒绝覆盖。
+- `--analysis-preview` 单独从终端运行，使用临时实例展示订单首版及补件后的变化。只供手工浏览，按提示结束后清理。
+- `--analysis` 和交互试用均须另备本机 ClickHouse。会在独立测试库和临时分析实例核对[事务、告警及多点关联](ANALYSIS.md)。与 `--test-storage` 同用还会运行 Go 的 ClickHouse 实库测试。`--contract` 同时核对[分析接口](analysis-openapi.json)，`--capacity` 增测两种收件负载并更新 `build/analysis-measurement.json`。
 
 浏览器检查和容量测量使用 Playwright 1.60.0 与匹配的 Chromium。准备机可执行 `npm install --prefix build/browser --no-save playwright@1.60.0` 和 `build/browser/node_modules/.bin/playwright install chromium`。离线主机预先带入匹配的依赖和浏览器，已有可用安装时将 `NODE_PATH` 指向其模块目录即可。只有显式设置 `SP_SCREENSHOTS` 才会保存合成画面。
 
@@ -77,14 +81,14 @@ python3 -B scripts/smoke.py --test-storage --race --browser --capacity --recover
 
 ## 离线转移
 
-需要在另一台 Linux 主机上试用时，按[离线试用包](OFFLINE.md)生成并核对压缩包。它包含运行程序、页面、合成资料、操作步骤、版本和许可。目标机另行准备 PostgreSQL。
+需要在另一台 Linux 主机上试用时，按[离线试用包](OFFLINE.md)生成并核对压缩包。它包含运行程序、页面、合成资料、操作步骤、版本和许可。目标机另行准备 PostgreSQL，试用企业分析时还需准备本机 ClickHouse。
 
-构建机执行 `python3 -B scripts/trial.py` 可对本次试用包做独立启动验证。脚本先与当前构建逐字节核对，再在新的私有目录解包，检查文件摘要、离线采集、只读演练并使用包内程序和资料执行 `smoke.py --business`。测试需要上述隔离数据库工具、OpenSSL、GNU tar 和 sha256sum。使用 `python3 -B scripts/trial.py --contract` 还会依据包内接口文档检查业务请求和响应。若打包时指定了其他文件名，这里也加相同的 `--archive` 参数。
+构建机执行 `python3 -B scripts/trial.py`，另加 `--analysis --contract` 可同时验证包内分析能力和两份接口定义。脚本先与当前构建逐字节核对，再在新的私有目录解包，检查文件摘要、离线采集、只读演练并使用包内程序和资料执行 `smoke.py --business`。测试需要上述隔离数据库工具、OpenSSL、GNU tar 和 sha256sum。使用 `python3 -B scripts/trial.py --contract` 还会依据包内接口文档检查业务请求和响应。若打包时指定了其他文件名，这里也加相同的 `--archive` 参数。
 
 只转移程序和页面时，在构建机执行第一条命令，保留清单与产物的相对路径。目标机先执行第二条命令，校验失败时不要启动。升级前另存原程序、配套页面和可恢复的数据库备份。回退前核对[版本和权限恢复条件](RECOVERY.md)。
 
 ```sh
-sha256sum build/platform build/collector build/rehearsal web/dist/index.html web/dist/assets/console.js web/dist/assets/console.css > build/SHA256SUMS
+sha256sum build/platform build/collector build/rehearsal build/analysis-adapter web/dist/index.html web/dist/assets/console.js web/dist/assets/console.css > build/SHA256SUMS
 sha256sum -c build/SHA256SUMS
 ```
 

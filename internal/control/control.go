@@ -42,7 +42,7 @@ func Bind(ctx context.Context, pool *pgxpool.Pool, role string) (context.Context
 	return context.WithValue(ctx, contextKey{}, t), nil
 }
 
-// Restricted 只用于说明已登录账号的恢复限制，实际准入在同一事务持锁复核。
+// Restricted 报告启动时绑定的恢复状态。业务操作须先在同一事务调用 Check 持锁核实当前状态。
 func Restricted(ctx context.Context) bool {
 	t, ok := ctx.Value(contextKey{}).(ticket)
 	return ok && t.mode != "open"
@@ -54,7 +54,9 @@ func permitted(mode, action string) bool {
 	case "open":
 		return true
 	case "locked", "read", "ingest":
-		if action == "configure" || action == "access.configure" {
+		// 旧备份可能缺少后续保全指令。只放行本地核对和补记，解除及清理仍须等到正式开放。
+		switch action {
+		case "configure", "access.configure", "analysis-preserve", "analysis.hold", "analysis.verify":
 			return true
 		}
 	default:

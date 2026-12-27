@@ -1,0 +1,949 @@
+{
+    "openapi": "3.1.0",
+    "info": {
+        "title": "统一平台事务、告警与映射只读分析接口",
+        "version": "2.0",
+        "description": "产品端用独立双向证书协商和交付。人员端沿用管理会话。语法、字段及业务许可须同时通过。拒绝重复键、大小写变体、未声明字段及压缩正文。机器请求不接受查询参数，正文最多 1 MiB，实际以协商结果为准。"
+    },
+    "paths": {
+        "/integration/v2/capabilities": {
+            "put": {
+                "operationId": "agreeAnalysis",
+                "summary": "按观察点确认本版只读许可。",
+                "security": [{"ProductTLS":[]}],
+                "responses": {
+                    "200": {
+                        "description": "接收端批准的类别与交付限额",
+                        "content": {
+                            "application/json": {
+                                "schema": {"$ref":"#/components/schemas/Agreement"},
+                                "example": {
+                                    "schema_version": "2.0",
+                                    "product": "ndr-ng",
+                                    "product_version": "sample-1",
+                                    "instance_id": "net-a",
+                                    "domain": "east-prod",
+                                    "sensor": "point-a",
+                                    "mode": "read_only",
+                                    "policy_revision": 1,
+                                    "categories": ["transaction.observed","alert.observed"],
+                                    "max_body_bytes": 65536,
+                                    "replay_seconds": 604800
+                                }
+                            }
+                        }
+                    },
+                    "400": {"description":"请求格式不符","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Fault"}}}},
+                    "401": {"description":"机器身份失效","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Fault"}}}},
+                    "403": {"description":"许可、协商或来源不符","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Fault"}}}},
+                    "409": {"description":"冲突的交付或修订","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Fault"}}}},
+                    "413": {"description":"正文超限","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Fault"}}}},
+                    "415": {"description":"需要未压缩的 JSON","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Fault"}}}},
+                    "422": {"description":"字段或类别无效","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Fault"}}}},
+                    "503": {"description":"受理结果待核实","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Fault"}}}}
+                },
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {"$ref":"#/components/schemas/Declaration"},
+                            "example": {
+                                "schema_version": "2.0",
+                                "product": "ndr-ng",
+                                "product_version": "sample-1",
+                                "instance_id": "net-a",
+                                "domain": "east-prod",
+                                "sensor": "point-a",
+                                "mode": "read_only",
+                                "policy_revision": 1,
+                                "categories": ["transaction.observed","alert.observed"]
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/integration/v2/events": {
+            "post": {
+                "operationId": "acceptObservation",
+                "summary": "按单件原始字节交付，在管理库持久化受理后返回回执。",
+                "security": [{"ProductTLS":[]}],
+                "responses": {
+                    "200": {
+                        "description": "同件重投，复用首次回执",
+                        "content": {
+                            "application/json": {
+                                "schema": {"$ref":"#/components/schemas/Receipt"},
+                                "example": {
+                                    "receipt_id": "ar-33333333-3333-4333-8333-333333333333",
+                                    "status": "stored",
+                                    "instance_id": "net-a",
+                                    "source_epoch": "export-1",
+                                    "event_id": "T1",
+                                    "received_at": "2026-12-20T08:00:02Z"
+                                }
+                            }
+                        }
+                    },
+                    "201": {
+                        "description": "首次持久受理",
+                        "content": {
+                            "application/json": {
+                                "schema": {"$ref":"#/components/schemas/Receipt"},
+                                "example": {
+                                    "receipt_id": "ar-33333333-3333-4333-8333-333333333333",
+                                    "status": "stored",
+                                    "instance_id": "net-a",
+                                    "source_epoch": "export-1",
+                                    "event_id": "T1",
+                                    "received_at": "2026-12-20T08:00:02Z"
+                                }
+                            }
+                        }
+                    },
+                    "400": {"description":"请求格式不符","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Fault"}}}},
+                    "401": {"description":"机器身份失效","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Fault"}}}},
+                    "403": {"description":"许可、协商或来源不符","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Fault"}}}},
+                    "409": {"description":"冲突的交付或修订","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Fault"}}}},
+                    "410": {"description":"超过重投期限或生产周期已关闭","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Fault"}}}},
+                    "413": {"description":"正文超限","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Fault"}}}},
+                    "415": {"description":"需要未压缩的 JSON","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Fault"}}}},
+                    "422": {"description":"字段或类别无效","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Fault"}}}},
+                    "429": {"description":"来源或观察域超出额度","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Fault"}}}},
+                    "503": {"description":"受理结果待核实","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Fault"}}}}
+                },
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {"$ref":"#/components/schemas/Event"},
+                            "example": {
+                                "schema_version": "2.0",
+                                "product": "ndr-ng",
+                                "instance_id": "net-a",
+                                "domain": "east-prod",
+                                "source_epoch": "export-1",
+                                "event_id": "T1",
+                                "category": "transaction.observed",
+                                "sensor": "point-a",
+                                "source_ref": "ref-T1",
+                                "transaction": {
+                                    "native_id": "T1",
+                                    "connection_id": "C7",
+                                    "revision": 1,
+                                    "direction": "in",
+                                    "business_id": "shop",
+                                    "service_id": "orders",
+                                    "protocol": "http1",
+                                    "request": {"at":"2026-12-20T08:00:01Z","method":"GET","template":"order-query","bytes":160},
+                                    "response": {"at":"2026-12-20T08:00:01.120Z","status":200,"bytes":582}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/integration/v2/receipts/{receipt}": {
+            "get": {
+                "operationId": "checkObservation",
+                "summary": "只读本来源的收件、核验及处理进度。",
+                "security": [{"ProductTLS":[]}],
+                "responses": {
+                    "200": {
+                        "description": "本次可确认的进度，不是分析库在线证明",
+                        "content": {
+                            "application/json": {
+                                "schema": {"$ref":"#/components/schemas/Progress"},
+                                "example": {"receipt_id":"ar-33333333-3333-4333-8333-333333333333","status":"stored","processing":"verified"}
+                            }
+                        }
+                    },
+                    "400": {"description":"请求格式不符","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Fault"}}}},
+                    "401": {"description":"机器身份失效","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Fault"}}}},
+                    "403": {"description":"许可、协商或来源不符","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Fault"}}}},
+                    "404": {"description":"无法查到当前可见回执","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Fault"}}}},
+                    "422": {"description":"字段或类别无效","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Fault"}}}},
+                    "503": {"description":"受理结果待核实","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Fault"}}}}
+                },
+                "parameters": [{"name":"receipt","in":"path","required":true,"schema":{"$ref":"#/components/schemas/Alias"}}]
+            }
+        },
+        "/api/v1/analysis": {
+            "get": {
+                "operationId": "readAnalysis",
+                "summary": "查看单域的冻结结果。发生或接收时间窗两端须同传，含起点不含终点。",
+                "security": [{"Session":[]}],
+                "responses": {
+                    "200": {"description":"状态与授权后可用的统计。不可用时 result 为空","content":{"application/json":{"schema":{"$ref":"#/components/schemas/View"}}}},
+                    "400": {"description":"参数错误","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ManagementError"}}}},
+                    "401": {"description":"请重新登录","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ManagementError"}}}},
+                    "403": {"description":"当前范围不允许访问","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ManagementError"}}}},
+                    "410": {"description":"读版本失效","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ManagementError"}}}},
+                    "413": {"description":"查询超限","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ManagementError"}}}},
+                    "429": {"description":"并发超过本进程限额","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ManagementError"}}}},
+                    "503": {"description":"暂不可用","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ManagementError"}}}}
+                },
+                "parameters": [
+                    {"name":"domain","in":"query","required":true,"schema":{"$ref":"#/components/schemas/Alias"},"description":"拥有权限的单一观察域。"},
+                    {"name":"version","in":"query","schema":{"type":"string","format":"uuid"},"description":"账号和授权修订绑定的读版本，第二页起及导出必填。"},
+                    {"name":"export","in":"query","schema":{"type":"string","enum":["transactions","alerts"]},"description":"仅下载选中类别的当前明细页及其统计。"},
+                    {"name":"from","in":"query","schema":{"type":"string","format":"date-time"},"description":"起点，含。起止都为零时查看整版。"},
+                    {"name":"to","in":"query","schema":{"type":"string","format":"date-time"},"description":"终点，不含。"},
+                    {
+                        "name": "clock",
+                        "in": "query",
+                        "schema": {"type":"string","enum":["observed","received"]},
+                        "description": "observed 按发生时刻，received 按首次接收时刻。"
+                    },
+                    {"name":"source","in":"query","schema":{"$ref":"#/components/schemas/Alias"},"description":"原始产品实例。"},
+                    {"name":"sensor","in":"query","schema":{"$ref":"#/components/schemas/Alias"},"description":"观察点。"},
+                    {"name":"business","in":"query","schema":{"$ref":"#/components/schemas/Alias"},"description":"业务引用。"},
+                    {
+                        "name": "direction",
+                        "in": "query",
+                        "schema": {"type":"string","enum":["in","out","local","unknown"],"description":"请求方向 in、out、local 或 unknown。"},
+                        "description": "方向。"
+                    },
+                    {"name":"call_id","in":"query","schema":{"type":"string","pattern":"^[0-9a-f]{64}$"},"description":"调用编号，事务和告警同时查。"},
+                    {"name":"service","in":"query","schema":{"$ref":"#/components/schemas/Alias"},"description":"限定事务所属服务。"},
+                    {"name":"native_id","in":"query","schema":{"$ref":"#/components/schemas/Alias"},"description":"限定来源事务号。"},
+                    {"name":"template","in":"query","schema":{"$ref":"#/components/schemas/Alias"},"description":"限定已脱敏接口模板。"},
+                    {
+                        "name": "protocol",
+                        "in": "query",
+                        "schema": {"type":"string","enum":["http1","http2"],"description":"http1 或 http2。"},
+                        "description": "限定事务的协议。"
+                    },
+                    {
+                        "name": "method",
+                        "in": "query",
+                        "schema": {"type":"string","enum":["GET","HEAD","POST","PUT","DELETE","PATCH","OPTIONS","TRACE","CONNECT","LINK","UNLINK"]},
+                        "description": "HTTP 请求方法，区分大小写。"
+                    },
+                    {
+                        "name": "match",
+                        "in": "query",
+                        "schema": {"type":"string","enum":["confirmed","single","candidate","conflict","unknown"]},
+                        "description": "按同次调用的关联结果筛选事务。"
+                    },
+                    {
+                        "name": "status",
+                        "in": "query",
+                        "schema": {"type":"string","pattern":"^([2-5][0-9][0-9]|unknown)$"},
+                        "description": "最终状态码，unknown 表示未知。"
+                    },
+                    {
+                        "name": "state",
+                        "in": "query",
+                        "schema": {"type":"string","enum":["complete","request_only","response_only","conflict","unidentified"]},
+                        "description": "事务两侧的完整程度。"
+                    },
+                    {"name":"rule","in":"query","schema":{"$ref":"#/components/schemas/Alias"},"description":"限定告警规则。"},
+                    {"name":"rule_version","in":"query","schema":{"$ref":"#/components/schemas/Alias"},"description":"原规则修订。"},
+                    {"name":"raw_level","in":"query","schema":{"$ref":"#/components/schemas/Alias"},"description":"原始告警等级。"},
+                    {
+                        "name": "level",
+                        "in": "query",
+                        "schema": {
+                            "type": "string",
+                            "enum": ["info","low","medium","high","critical","unmapped"],
+                            "description": "info、low、medium、high、critical 或 unmapped。"
+                        },
+                        "description": "限定告警统一等级。"
+                    },
+                    {
+                        "name": "confidence",
+                        "in": "query",
+                        "schema": {"type":"string","enum":["verified","uncertain"],"description":"verified 为已核实，uncertain 为线索。"},
+                        "description": "来源判断是否已核实。"
+                    },
+                    {"name":"suppressed","in":"query","schema":{"type":"string","enum":["true","false"]},"description":"true 已抑制，false 未抑制，留空查全部。"},
+                    {
+                        "name": "gap",
+                        "in": "query",
+                        "schema": {"type":"string","enum":["none","origin_unknown","time_unknown","identity_unknown","conflict"]},
+                        "description": "线索原因，none 表示没有缺口。"
+                    },
+                    {"name":"object","in":"query","schema":{"$ref":"#/components/schemas/Alias"},"description":"限定告警归属对象。"},
+                    {"name":"incident_id","in":"query","schema":{"type":"string","pattern":"^[0-9a-f]{64}$"},"description":"限定关联事件。"},
+                    {"name":"tx_page","in":"query","schema":{"type":"integer","minimum":1,"maximum":65536},"description":"事务页，从 1 开始。"},
+                    {"name":"alert_page","in":"query","schema":{"type":"integer","minimum":1,"maximum":65536},"description":"告警页，从 1 开始。"},
+                    {"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":100},"description":"每类每页 1～100 行，缺省 20。"},
+                    {
+                        "name": "sort",
+                        "in": "query",
+                        "schema": {"type":"string","enum":["recent","duration"]},
+                        "description": "recent 按时间降序，duration 按有效时长降序。"
+                    }
+                ]
+            }
+        },
+        "/api/v1/analysis/operations": {
+            "get": {
+                "operationId": "checkDisposition",
+                "summary": "以单条告警核对当前运营事件和工单，不修改台账。",
+                "security": [{"Session":[]}],
+                "responses": {
+                    "200": {"description":"仅已核实匹配返回现有事件或工单","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Disposition"}}}},
+                    "400": {"description":"参数错误","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ManagementError"}}}},
+                    "401": {"description":"请重新登录","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ManagementError"}}}},
+                    "403": {"description":"当前范围不允许访问","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ManagementError"}}}},
+                    "410": {"description":"读版本失效","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ManagementError"}}}},
+                    "413": {"description":"查询超限","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ManagementError"}}}},
+                    "429": {"description":"并发超过本进程限额","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ManagementError"}}}},
+                    "503": {"description":"暂不可用","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ManagementError"}}}}
+                },
+                "parameters": [
+                    {"name":"domain","in":"query","required":true,"schema":{"$ref":"#/components/schemas/Alias"},"description":"拥有权限的单一观察域。"},
+                    {
+                        "name": "version",
+                        "in": "query",
+                        "schema": {"type":"string","format":"uuid"},
+                        "description": "账号和授权修订绑定的读版本，第二页起及导出必填。",
+                        "required": true
+                    },
+                    {
+                        "name": "alert_id",
+                        "in": "query",
+                        "schema": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+                        "required": true,
+                        "description": "当前分析版本内的告警行编号。"
+                    }
+                ]
+            }
+        }
+    },
+    "components": {
+        "securitySchemes": {
+            "ProductTLS": {"type":"mutualTLS","description":"回环接入服务签发机构核准的本次产品证书。"},
+            "Session": {"type":"apiKey","in":"cookie","name":"sp_session","description":"管理入口登录后由浏览器保管的会话。"}
+        },
+        "schemas": {
+            "Alias": {"type":"string","pattern":"^(?!\\.{1,2}$)[a-zA-Z0-9_.:-]{1,128}$","description":"来源内经批准的别名，禁止原始地址、路径、完整网址或凭据。"},
+            "Declaration": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["schema_version","product","instance_id","domain","sensor","product_version","policy_revision","categories","mode"],
+                "properties": {
+                    "schema_version": {"const":"2.0","description":"目前分析接口只接受 2.0。"},
+                    "product": {"$ref":"#/components/schemas/Alias","description":"必须与产品登记相符。"},
+                    "instance_id": {"$ref":"#/components/schemas/Alias","description":"认证的实例号。"},
+                    "domain": {"$ref":"#/components/schemas/Alias","description":"该份资料的观察域。"},
+                    "sensor": {"$ref":"#/components/schemas/Alias","description":"该实例内已授权的观察点。"},
+                    "product_version": {"$ref":"#/components/schemas/Alias","description":"部署方已核实的产品版本。"},
+                    "policy_revision": {"type":"integer","minimum":1,"format":"int64","description":"正整数，当前分析设置修订。"},
+                    "categories": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 3,
+                        "uniqueItems": true,
+                        "items": {"type":"string","enum":["transaction.observed","alert.observed","mapping.observed"]},
+                        "description": "本次获准的一至三种类别。"
+                    },
+                    "mode": {"const":"read_only","description":"只允许 read_only。"}
+                }
+            },
+            "Agreement": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["schema_version","product","instance_id","domain","sensor","product_version","policy_revision","categories","mode","max_body_bytes","replay_seconds"],
+                "properties": {
+                    "schema_version": {"const":"2.0","description":"目前分析接口只接受 2.0。"},
+                    "product": {"$ref":"#/components/schemas/Alias","description":"必须与产品登记相符。"},
+                    "instance_id": {"$ref":"#/components/schemas/Alias","description":"认证的实例号。"},
+                    "domain": {"$ref":"#/components/schemas/Alias","description":"该份资料的观察域。"},
+                    "sensor": {"$ref":"#/components/schemas/Alias","description":"该实例内已授权的观察点。"},
+                    "product_version": {"$ref":"#/components/schemas/Alias","description":"部署方已核实的产品版本。"},
+                    "policy_revision": {"type":"integer","minimum":1,"format":"int64","description":"正整数，当前分析设置修订。"},
+                    "categories": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 3,
+                        "uniqueItems": true,
+                        "items": {"type":"string","enum":["transaction.observed","alert.observed","mapping.observed"]},
+                        "description": "本次获准的一至三种类别。"
+                    },
+                    "mode": {"const":"read_only","description":"只允许 read_only。"},
+                    "max_body_bytes": {"type":"integer","description":"运行中的单件字节上限。"},
+                    "replay_seconds": {"type":"integer","description":"从首次成功受理起计算的重投期限秒数。"}
+                }
+            },
+            "Event": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["schema_version","product","instance_id","domain","sensor","source_epoch","event_id","category","source_ref"],
+                "properties": {
+                    "schema_version": {"const":"2.0","description":"目前分析接口只接受 2.0。"},
+                    "product": {"$ref":"#/components/schemas/Alias","description":"必须与产品登记相符。"},
+                    "instance_id": {"$ref":"#/components/schemas/Alias","description":"认证的实例号。"},
+                    "domain": {"$ref":"#/components/schemas/Alias","description":"该份资料的观察域。"},
+                    "sensor": {"$ref":"#/components/schemas/Alias","description":"该实例内已授权的观察点。"},
+                    "source_epoch": {"$ref":"#/components/schemas/Alias","description":"来源生产周期。"},
+                    "event_id": {"$ref":"#/components/schemas/Alias","description":"生产周期内唯一的交付号。"},
+                    "category": {"type":"string","enum":["transaction.observed","alert.observed","mapping.observed"],"description":"确定本次允许的主体类型。"},
+                    "source_ref": {"$ref":"#/components/schemas/Alias","description":"仅限来源可解释的受限证据别名。"},
+                    "transaction": {"anyOf":[{"$ref":"#/components/schemas/Transaction"},{"type":"null"}],"description":"请求、响应或修订。"},
+                    "alert": {"anyOf":[{"$ref":"#/components/schemas/Alert"},{"type":"null"}],"description":"告警、渠道副本或撤回。"},
+                    "mapping": {"anyOf":[{"$ref":"#/components/schemas/Mapping"},{"type":"null"}],"description":"另行批准的连接、逐请求或监听依据。"}
+                },
+                "oneOf": [
+                    {
+                        "required": ["transaction"],
+                        "properties": {
+                            "category": {"const":"transaction.observed"},
+                            "transaction": {"$ref":"#/components/schemas/Transaction"},
+                            "alert": {"type":"null"},
+                            "mapping": {"type":"null"}
+                        }
+                    },
+                    {
+                        "required": ["alert"],
+                        "properties": {
+                            "category": {"const":"alert.observed"},
+                            "alert": {"$ref":"#/components/schemas/Alert"},
+                            "transaction": {"type":"null"},
+                            "mapping": {"type":"null"}
+                        }
+                    },
+                    {
+                        "required": ["mapping"],
+                        "properties": {
+                            "category": {"const":"mapping.observed"},
+                            "mapping": {"$ref":"#/components/schemas/Mapping"},
+                            "transaction": {"type":"null"},
+                            "alert": {"type":"null"}
+                        }
+                    }
+                ]
+            },
+            "Transaction": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["revision"],
+                "properties": {
+                    "native_id": {"$ref":"#/components/schemas/Alias","description":"原生事务别名，不得使用订单号。"},
+                    "connection_id": {"$ref":"#/components/schemas/Alias","description":"连接实例别名，重建不得复用。"},
+                    "stream_id": {"$ref":"#/components/schemas/Alias","description":"此连接内的请求序号或流编号。"},
+                    "revision": {"type":"integer","minimum":1,"format":"int64","description":"正数，逐侧采用最新修订。"},
+                    "withdrawn": {"type":"boolean","description":"撤回整笔事务及此前两侧。"},
+                    "attempt_id": {"$ref":"#/components/schemas/Alias","description":"已核实单次尝试别名，重试换号。"},
+                    "business_id": {"$ref":"#/components/schemas/Alias","description":"获准的业务别名。"},
+                    "service_id": {"$ref":"#/components/schemas/Alias","description":"承载服务别名。"},
+                    "protocol": {"type":"string","enum":["http1","http2"],"description":"http1 或 http2。"},
+                    "direction": {"type":"string","enum":["in","out","local","unknown"],"description":"请求方向 in、out、local 或 unknown。"},
+                    "request": {"anyOf":[{"$ref":"#/components/schemas/Request"},{"type":"null"}],"description":"空表示未交付这一侧。"},
+                    "response": {"anyOf":[{"$ref":"#/components/schemas/Response"},{"type":"null"}],"description":"缺响应不推断失败。"}
+                },
+                "allOf": [
+                    {
+                        "if": {"properties":{"withdrawn":{"const":true}},"required":["withdrawn"]},
+                        "then": {"anyOf":[{"required":["native_id"]},{"required":["connection_id","stream_id"]}]},
+                        "else": {
+                            "required": ["direction","protocol"],
+                            "anyOf": [
+                                {"required":["request"],"properties":{"request":{"$ref":"#/components/schemas/Request"}}},
+                                {"required":["response"],"properties":{"response":{"$ref":"#/components/schemas/Response"}}}
+                            ]
+                        }
+                    },
+                    {"if":{"required":["stream_id"]},"then":{"required":["connection_id"]}}
+                ]
+            },
+            "Alert": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["revision","channel"],
+                "properties": {
+                    "native_id": {"$ref":"#/components/schemas/Alias","description":"原生告警别名，缺失时只能作为线索。"},
+                    "revision": {"type":"integer","minimum":1,"format":"int64","description":"正数，采用最新修订。"},
+                    "withdrawn": {"type":"boolean","description":"撤回此告警及其旧版本。"},
+                    "channel": {"type":"string","enum":["api","log"],"description":"api 或 log，只标记交付通道。"},
+                    "rule_id": {"$ref":"#/components/schemas/Alias","description":"检测规则别名。"},
+                    "rule_version": {"$ref":"#/components/schemas/Alias","description":"规则修订别名。"},
+                    "level": {"$ref":"#/components/schemas/Alias","description":"原始等级别名。"},
+                    "severity": {
+                        "type": "string",
+                        "enum": ["info","low","medium","high","critical","unmapped"],
+                        "description": "info、low、medium、high、critical 或 unmapped。"
+                    },
+                    "confidence": {"type":"string","enum":["verified","uncertain"],"description":"verified 为已核实，uncertain 为线索。"},
+                    "object_id": {"$ref":"#/components/schemas/Alias","description":"本域已核对的资产别名。"},
+                    "business_id": {"$ref":"#/components/schemas/Alias","description":"本域已核对的业务别名。"},
+                    "direction": {"type":"string","enum":["in","out","local","unknown"],"description":"in、out、local 或 unknown。"},
+                    "transaction_id": {"$ref":"#/components/schemas/Alias","description":"同一生产周期及观察点的原生事务号。"},
+                    "observed_at": {
+                        "anyOf": [
+                            {
+                                "type": "string",
+                                "format": "date-time",
+                                "pattern": "^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-]00:00)$"
+                            },
+                            {"type":"null"}
+                        ],
+                        "description": "可信发生时间，未知为 null。"
+                    },
+                    "suppressed": {"type":"boolean","description":"只抑制显示或通知，不扣减事实数。"}
+                },
+                "allOf": [
+                    {
+                        "if": {"required":["withdrawn"],"properties":{"withdrawn":{"const":true}}},
+                        "then": {"required":["native_id"]},
+                        "else": {"required":["rule_id","rule_version","level","direction","severity","confidence"]}
+                    }
+                ]
+            },
+            "Request": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [],
+                "properties": {
+                    "at": {
+                        "anyOf": [
+                            {
+                                "type": "string",
+                                "format": "date-time",
+                                "pattern": "^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-]00:00)$"
+                            },
+                            {"type":"null"}
+                        ],
+                        "description": "可信的请求起始世界时，未知为 null。"
+                    },
+                    "method": {
+                        "anyOf": [{"type":"string","enum":["GET","HEAD","POST","PUT","DELETE","PATCH","OPTIONS","TRACE","CONNECT","LINK","UNLINK"]},{"const":""}],
+                        "description": "HTTP 方法，仅观察资料中未知可留空。"
+                    },
+                    "template": {"anyOf":[{"$ref":"#/components/schemas/Alias"},{"const":""}],"description":"批准的接口模板别名，仅观察资料中未知可留空。"},
+                    "bytes": {"type":["integer","null"],"minimum":0,"maximum":140737488355327,"description":"请求字节，未知为 null。"},
+                    "metadata": {"anyOf":[{"$ref":"#/components/schemas/SideMetadata"},{"type":"null"}],"description":"来源仅提供单侧观察时，单列其计量范围。"}
+                },
+                "allOf": [
+                    {
+                        "if": {"required":["metadata"],"properties":{"metadata":{"type":"object"}}},
+                        "then": {"properties":{"at":{"type":"null"},"bytes":{"type":"null"}}},
+                        "else": {
+                            "required": ["template","method"],
+                            "properties": {
+                                "method": {"type":"string","enum":["GET","HEAD","POST","PUT","DELETE","PATCH","OPTIONS","TRACE","CONNECT","LINK","UNLINK"]},
+                                "template": {"$ref":"#/components/schemas/Alias"}
+                            }
+                        }
+                    }
+                ]
+            },
+            "Response": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [],
+                "properties": {
+                    "at": {
+                        "anyOf": [
+                            {
+                                "type": "string",
+                                "format": "date-time",
+                                "pattern": "^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-]00:00)$"
+                            },
+                            {"type":"null"}
+                        ],
+                        "description": "可信的结束世界时，未知为 null。"
+                    },
+                    "status": {"anyOf":[{"const":0},{"type":"integer","minimum":200,"maximum":599}],"description":"HTTP 状态码 200～599，未知为 0。"},
+                    "bytes": {"type":["integer","null"],"minimum":0,"maximum":140737488355327,"description":"响应字节，未知为 null。"},
+                    "metadata": {"anyOf":[{"$ref":"#/components/schemas/SideMetadata"},{"type":"null"}],"description":"来源仅提供单侧观察时，单列其计量范围。"}
+                }
+            },
+            "SideMetadata": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["transport","observed_at","header_state","body_state"],
+                "properties": {
+                    "transport": {"type":"string","enum":["tcp","tls"],"description":"tcp 或 tls，只记录来源的分类。"},
+                    "request_method": {
+                        "type": "string",
+                        "enum": ["GET","HEAD","POST","PUT","DELETE","PATCH","OPTIONS","TRACE","CONNECT","LINK","UNLINK"],
+                        "description": "响应侧记录的请求方法，只校验矛盾，不补造请求。"
+                    },
+                    "observed_at": {
+                        "type": "string",
+                        "format": "date-time",
+                        "pattern": "^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-]00:00)$",
+                        "description": "此侧交付的世界时，精度为纳秒。"
+                    },
+                    "header_state": {
+                        "type": "string",
+                        "enum": ["complete","missing","limit","malformed","unsupported"],
+                        "description": "首部完整性，complete、missing、limit、malformed 或 unsupported。"
+                    },
+                    "body_state": {"type":"string","enum":["complete","missing","limit","malformed","unsupported"],"description":"正文完整性，取值同首部。"},
+                    "wire_body_bytes": {"type":["integer","null"],"minimum":0,"maximum":65535,"description":"仅完整时给出含分块边界的线上正文长度，0～65535 字节。"}
+                }
+            },
+            "Mapping": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["native_id","kind","revision","from","valid_from","valid_until"],
+                "properties": {
+                    "native_id": {"$ref":"#/components/schemas/Alias","description":"签发来源在本周期和观察点内的映射号。"},
+                    "kind": {"type":"string","enum":["listener","connection","request"],"description":"connection 为会话、request 为同次请求、listener 为监听线索。"},
+                    "revision": {"type":"integer","minimum":1,"format":"int64","description":"正数，越大越新。"},
+                    "withdrawn": {"type":"boolean","description":"此修订起撤销原映射。"},
+                    "from": {"$ref":"#/components/schemas/Endpoint","description":"第一个获准的连接或来源事务。"},
+                    "to": {"anyOf":[{"$ref":"#/components/schemas/Endpoint"},{"type":"null"}],"description":"映射另一端，监听线索不填。"},
+                    "valid_from": {
+                        "type": "string",
+                        "format": "date-time",
+                        "pattern": "^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-]00:00)$",
+                        "description": "起点世界时，包含。"
+                    },
+                    "valid_until": {
+                        "type": "string",
+                        "format": "date-time",
+                        "pattern": "^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-]00:00)$",
+                        "description": "终点世界时，不含。"
+                    },
+                    "listener": {"anyOf":[{"$ref":"#/components/schemas/Listener"},{"type":"null"}],"description":"仅监听类需要，不证明请求已到达。"}
+                },
+                "allOf": [
+                    {
+                        "if": {"properties":{"kind":{"const":"listener"}}},
+                        "then": {"required":["listener"],"properties":{"listener":{"$ref":"#/components/schemas/Listener"},"to":{"type":"null"}}},
+                        "else": {"required":["to"],"properties":{"to":{"$ref":"#/components/schemas/Endpoint"},"listener":{"type":"null"}}}
+                    }
+                ]
+            },
+            "Endpoint": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["source","epoch","sensor"],
+                "properties": {
+                    "source": {"$ref":"#/components/schemas/Alias","description":"观察产品。"},
+                    "epoch": {"$ref":"#/components/schemas/Alias","description":"生产周期。"},
+                    "sensor": {"$ref":"#/components/schemas/Alias","description":"观察点。"},
+                    "native_id": {"$ref":"#/components/schemas/Alias","description":"请求映射的原生事务号。"},
+                    "connection_id": {"$ref":"#/components/schemas/Alias","description":"连接实例别名。"},
+                    "stream_id": {"$ref":"#/components/schemas/Alias","description":"缺事务号时，用连接和流编号定位请求。"}
+                }
+            },
+            "Listener": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["host_id","installation_id","boot_id","namespace","listener_id","service_revision"],
+                "properties": {
+                    "host_id": {"$ref":"#/components/schemas/Alias","description":"主机别名。"},
+                    "installation_id": {"$ref":"#/components/schemas/Alias","description":"安装实例别名。"},
+                    "boot_id": {"$ref":"#/components/schemas/Alias","description":"本次系统启动别名。"},
+                    "namespace": {"$ref":"#/components/schemas/Alias","description":"网络命名空间别名。"},
+                    "listener_id": {"$ref":"#/components/schemas/Alias","description":"监听实例，端口重开后换号。"},
+                    "service_revision": {"$ref":"#/components/schemas/Alias","description":"服务资产修订别名。"},
+                    "pid": {"type":"integer","minimum":0,"maximum":2147483647,"description":"进程号，0 表示未知。"},
+                    "start_ticks": {"type":"integer","minimum":0,"format":"int64","description":"进程启动时距系统启动的时钟节拍，和进程号成对填写。"}
+                }
+            },
+            "Origin": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["event_id","evidence","revision","received_at","retries"],
+                "properties": {
+                    "event_id": {"type":"string","description":"本次交付号。"},
+                    "evidence": {"type":"string","description":"原产品内可核对的别名。"},
+                    "channel": {"type":"string","description":"告警交付通道。"},
+                    "revision": {"type":"integer","description":"来源修订号。"},
+                    "received_at": {"type":"string","format":"date-time","description":"该件首次持久化时刻，重投不更新。"},
+                    "retries": {"type":"integer","minimum":0,"description":"该件额外重投数。"}
+                }
+            },
+            "Link": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["source","epoch","sensor","native_id","kind","origin","valid_from","valid_until","reason"],
+                "properties": {
+                    "source": {"type":"string","description":"签发产品。"},
+                    "epoch": {"type":"string","description":"签发周期。"},
+                    "sensor": {"type":"string","description":"签发观察点。"},
+                    "native_id": {"type":"string","description":"映射别名。"},
+                    "kind": {"type":"string","description":"connection、request 或 listener。"},
+                    "origin": {"$ref":"#/components/schemas/Origin","description":"签发原件。"},
+                    "valid_from": {"type":"string","format":"date-time","description":"含起点的有效时间。"},
+                    "valid_until": {"type":"string","format":"date-time","description":"不含终点的有效时间。"},
+                    "listener": {"anyOf":[{"$ref":"#/components/schemas/Listener"},{"type":"null"}],"description":"当时可能提供服务的监听。"},
+                    "other_id": {"type":"string","description":"只在明确请求映射时给出另一笔来源事务号。"},
+                    "reason": {"type":"string","description":"该证据可以或不能参与关联的原因。"}
+                }
+            },
+            "TransactionRow": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["id","call_id","source","epoch","sensor","native_id","business_id","direction","received_at","retries","origins","connection_id","stream_id","service_id","protocol","method","template","state","match","reason","primary","request_at","response_at","status","duration_ms","request_bytes","response_bytes","observations","links"],
+                "properties": {
+                    "id": {"type":"string","description":"当前范围内稳定的逻辑记录号。"},
+                    "call_id": {"type":"string","description":"已核对调用号，来源身份缺失或冲突时为空。"},
+                    "source": {"type":"string","description":"原始产品实例。"},
+                    "epoch": {"type":"string","description":"原始产品的生产周期。"},
+                    "sensor": {"type":"string","description":"获准观察点。"},
+                    "native_id": {"type":"string","description":"来源原生号，未知为空。"},
+                    "business_id": {"type":"string","description":"本域业务别名。"},
+                    "direction": {"type":"string","description":"in、out、local 或 unknown。"},
+                    "received_at": {"type":"string","format":"date-time","description":"有效来源资料的首次接收世界时。"},
+                    "retries": {"type":"integer","description":"已确认的原文重投次数。"},
+                    "origins": {"type":"array","items":{"$ref":"#/components/schemas/Origin"},"description":"当前有效来源引用，按稳定顺序排列。"},
+                    "connection_id": {"type":"string","description":"连接实例别名。"},
+                    "stream_id": {"type":"string","description":"请求序号或流编号。"},
+                    "service_id": {"type":"string","description":"本域服务别名。"},
+                    "protocol": {"type":"string","description":"http1 或 http2。"},
+                    "method": {"type":"string","description":"请求方法，未见请求为空。"},
+                    "template": {"type":"string","description":"批准的接口模板别名。"},
+                    "state": {"type":"string","description":"complete、request_only、response_only、conflict、unidentified。"},
+                    "match": {"type":"string","description":"confirmed、single、candidate、conflict、unknown。"},
+                    "reason": {"type":"string","description":"关联判断原因，固定枚举。"},
+                    "primary": {"type":"boolean","description":"是否为规则选定的主观察点，计量还须检查请求状态和时间。"},
+                    "request_at": {"anyOf":[{"type":"string","format":"date-time"},{"type":"null"}],"description":"请求起始世界时，未知为空。"},
+                    "response_at": {"anyOf":[{"type":"string","format":"date-time"},{"type":"null"}],"description":"响应结束世界时，未知为空。"},
+                    "status": {"type":"integer","description":"最终状态，未知为 0。"},
+                    "duration_ms": {"anyOf":[{"type":"number"},{"type":"null"}],"description":"同一来源配对时长，毫秒，不可比为空。"},
+                    "request_bytes": {"anyOf":[{"type":"integer"},{"type":"null"}],"description":"请求字节，未知为空。"},
+                    "response_bytes": {"anyOf":[{"type":"integer"},{"type":"null"}],"description":"响应字节，未知为空。"},
+                    "request_metadata": {"anyOf":[{"$ref":"#/components/schemas/SideMetadata"},{"type":"null"}],"description":"只有交付时刻时保留请求侧独立依据。"},
+                    "response_metadata": {"anyOf":[{"$ref":"#/components/schemas/SideMetadata"},{"type":"null"}],"description":"只有交付时刻时保留响应侧独立依据。"},
+                    "observations": {"type":"integer","description":"参与同源配对的不同交付数，不含重投。"},
+                    "links": {"type":"array","items":{"$ref":"#/components/schemas/Link"},"description":"当前版本涉及的连接、请求映射与监听线索。"}
+                }
+            },
+            "AlertRow": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["id","call_id","source","epoch","sensor","native_id","business_id","direction","received_at","retries","origins","incident_id","object_id","rule_id","rule_version","level","severity","confidence","transaction_id","observed_at","suppressed","gap","reason","copies","deliveries"],
+                "properties": {
+                    "id": {"type":"string","description":"当前范围内稳定的逻辑记录号。"},
+                    "call_id": {"type":"string","description":"已核对调用号，来源身份缺失或冲突时为空。"},
+                    "source": {"type":"string","description":"原始产品实例。"},
+                    "epoch": {"type":"string","description":"原始产品的生产周期。"},
+                    "sensor": {"type":"string","description":"获准观察点。"},
+                    "native_id": {"type":"string","description":"来源原生号，未知为空。"},
+                    "business_id": {"type":"string","description":"本域业务别名。"},
+                    "direction": {"type":"string","description":"in、out、local 或 unknown。"},
+                    "received_at": {"type":"string","format":"date-time","description":"有效来源资料的首次接收世界时。"},
+                    "retries": {"type":"integer","description":"已确认的原文重投次数。"},
+                    "origins": {"type":"array","items":{"$ref":"#/components/schemas/Origin"},"description":"当前有效来源引用，按稳定顺序排列。"},
+                    "incident_id": {"type":"string","description":"本次规则形成的事件号，未达门槛为空。"},
+                    "object_id": {"type":"string","description":"本域资产别名。"},
+                    "rule_id": {"type":"string","description":"检测规则别名。"},
+                    "rule_version": {"type":"string","description":"检测规则修订。"},
+                    "level": {"type":"string","description":"原等级。"},
+                    "severity": {"type":"string","description":"平台等级或 unmapped。"},
+                    "confidence": {"type":"string","description":"判断是否已核实。"},
+                    "transaction_id": {"type":"string","description":"同源事务别名。"},
+                    "observed_at": {"anyOf":[{"type":"string","format":"date-time"},{"type":"null"}],"description":"可信发生时间，未知为空。"},
+                    "suppressed": {"type":"boolean","description":"是否抑制显示或通知。"},
+                    "gap": {"type":"string","description":"不能用于事件判断的原因，空表示可参与。"},
+                    "reason": {"type":"string","description":"关联规则判断原因。"},
+                    "copies": {"type":"integer","description":"额外渠道副本数，不含首份。"},
+                    "deliveries": {"type":"integer","description":"参与本次修订的独立交付数，包含首份。"}
+                }
+            },
+            "TransactionStats": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["observations","transactions","retries","calls","unmatched","candidates","requests","missing","conflicts","responses","errors","error_ratio","rate","durations","p50_ms","p95_ms","request_bytes","response_bytes","request_samples","response_samples"],
+                "properties": {
+                    "observations": {"type":"integer","description":"有效来源观察数，同件重投除外。"},
+                    "transactions": {"type":"integer","description":"来源事务行数，供事务分页。"},
+                    "retries": {"type":"integer","description":"原件重投次数，不是业务重试。"},
+                    "calls": {"type":"integer","description":"主观察点有效请求或已确认跨点关系中的不同调用数。"},
+                    "unmatched": {"type":"integer","description":"缺少可信调用号或无法归入主观察点的来源事务数。"},
+                    "candidates": {"type":"integer","description":"关联待核实的来源事务数，可与未归属重叠。"},
+                    "requests": {"type":"integer","description":"主观察点有可信请求时间的请求数。"},
+                    "missing": {"type":"integer","description":"主观察点缺一侧的事务数。"},
+                    "conflicts": {"type":"integer","description":"存在证据冲突的来源事务数。"},
+                    "responses": {"type":"integer","description":"主观察点可判最终状态的响应数。"},
+                    "errors": {"type":"integer","description":"主观察点最终状态 5xx 的数量。"},
+                    "error_ratio": {"anyOf":[{"type":"number"},{"type":"null"}],"description":"错误数除以可判状态数，零分母为空。"},
+                    "rate": {"anyOf":[{"type":"number"},{"type":"null"}],"description":"显式发生时间窗口每秒观测请求数，其余口径为空。"},
+                    "durations": {"type":"integer","description":"主观察点的有效时长样本数。"},
+                    "p50_ms": {"anyOf":[{"type":"number"},{"type":"null"}],"description":"毫秒，升序后向上取整的位置，无样本为空。"},
+                    "p95_ms": {"anyOf":[{"type":"number"},{"type":"null"}],"description":"毫秒，第 95 百分位，无样本为空。"},
+                    "request_bytes": {"anyOf":[{"type":"integer"},{"type":"null"}],"description":"主观察点请求字节总和，无样本为空。"},
+                    "response_bytes": {"anyOf":[{"type":"integer"},{"type":"null"}],"description":"主观察点响应字节总和，无样本为空。"},
+                    "request_samples": {"type":"integer","description":"有请求字节记录的样本数。"},
+                    "response_samples": {"type":"integer","description":"有响应字节记录的样本数。"}
+                }
+            },
+            "AlertStats": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["deliveries","retries","copies","alerts","findings","clues","suppressed","calls","incidents"],
+                "properties": {
+                    "deliveries": {"type":"integer","description":"只计每份获准原件的首次受理。"},
+                    "retries": {"type":"integer","description":"同一原件的额外重投次数。"},
+                    "copies": {"type":"integer","description":"不同交付号、同一原始告警的额外副本数。"},
+                    "alerts": {"type":"integer","description":"告警明细行数，供告警分页。"},
+                    "findings": {"type":"integer","description":"原生身份可以核实的事实数。"},
+                    "clues": {"type":"integer","description":"存在缺口的告警行数。"},
+                    "suppressed": {"type":"integer","description":"只抑制展示或通知的告警行数，不扣减事实。"},
+                    "calls": {"type":"integer","description":"已关联的不同调用数。"},
+                    "incidents": {"type":"integer","description":"已成案的不同事件数。"}
+                }
+            },
+            "Group": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name","count"],
+                "properties": {"name":{"type":"string","description":"对应的来源、规则、对象、服务、等级或状态。"},"count":{"type":"integer","description":"该组记录数。"}}
+            },
+            "Bucket": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["start","requests","errors","findings"],
+                "properties": {
+                    "start": {"type":"string","format":"date-time","description":"该段起点，世界时。"},
+                    "requests": {"type":"integer","description":"主观察点请求数。"},
+                    "errors": {"type":"integer","description":"主观察点 5xx 数。"},
+                    "findings": {"type":"integer","description":"独立告警数。"}
+                }
+            },
+            "Result": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["transaction_stats","alert_stats","transactions","alerts","bucket_seconds","trend","services","statuses","sources","rules","objects","levels"],
+                "properties": {
+                    "transaction_stats": {"$ref":"#/components/schemas/TransactionStats","description":"事务全量统计。"},
+                    "alert_stats": {"$ref":"#/components/schemas/AlertStats","description":"告警全量统计。"},
+                    "transactions": {"type":"array","items":{"$ref":"#/components/schemas/TransactionRow"},"description":"事务明细当前页。"},
+                    "alerts": {"type":"array","items":{"$ref":"#/components/schemas/AlertRow"},"description":"告警明细当前页。"},
+                    "bucket_seconds": {"type":"integer","description":"每个时段的秒数。"},
+                    "trend": {"type":"array","items":{"$ref":"#/components/schemas/Bucket"},"description":"按选定时刻划分的趋势。"},
+                    "services": {"type":"array","items":{"$ref":"#/components/schemas/Group"},"description":"主观察点请求的服务排行。"},
+                    "statuses": {"type":"array","items":{"$ref":"#/components/schemas/Group"},"description":"主观察点请求的最终状态分布。"},
+                    "sources": {"type":"array","items":{"$ref":"#/components/schemas/Group"},"description":"独立告警的来源排行。"},
+                    "rules": {"type":"array","items":{"$ref":"#/components/schemas/Group"},"description":"独立告警的规则排行。"},
+                    "objects": {"type":"array","items":{"$ref":"#/components/schemas/Group"},"description":"独立告警的归属对象排行。"},
+                    "levels": {"type":"array","items":{"$ref":"#/components/schemas/Group"},"description":"独立告警的统一等级分布。"}
+                }
+            },
+            "View": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["mapping_limited","rule_revision","domain","status","version","published_at","as_of","checked_at","valid_until","primary_source","primary_sensor","pending","incomplete","categories","result"],
+                "properties": {
+                    "mapping_limited": {"type":"boolean","description":"映射引用超出单笔或整版上限，本版未采用任何显式映射。"},
+                    "rule_revision": {"type":"integer","description":"参与统计的管理规则修订，未启用时为零。"},
+                    "query": {"type":"object","additionalProperties":{"type":"string"},"description":"导出保留本次明确指定的查询条件，不含会话身份。"},
+                    "domain": {"type":"string","description":"本次唯一的观察域。"},
+                    "status": {
+                        "type": "string",
+                        "enum": ["disabled","empty","pending","ready","delayed","unavailable","limited"],
+                        "description": "disabled、empty、pending、ready、delayed、limited 或 unavailable。"
+                    },
+                    "version": {"type":"string","description":"仅此账号和授权修订可用的临时读版本。"},
+                    "published_at": {"anyOf":[{"type":"string","format":"date-time"},{"type":"null"}],"description":"分析清单成功提交时刻，无可用版本时为空。"},
+                    "as_of": {"anyOf":[{"type":"string","format":"date-time"},{"type":"null"}],"description":"固定输入的世界时，不代表上游资料完整。"},
+                    "checked_at": {"type":"string","format":"date-time","description":"本次权限复核的服务端时刻，供页面核对过期时间。"},
+                    "valid_until": {"anyOf":[{"type":"string","format":"date-time"},{"type":"null"}],"description":"最早不可继续使用当前结果的时刻。"},
+                    "primary_source": {"type":"string","description":"计量所依据的已授权产品实例。"},
+                    "primary_sensor": {"type":"string","description":"统计所用观察点。"},
+                    "pending": {"type":"integer","description":"尚未进入最新发布版的有效原件数。"},
+                    "incomplete": {"type":"boolean","description":"有获准来源或类别没有足够输入。"},
+                    "categories": {"type":"array","items":{"type":"string"},"description":"在该域实际启用的类别。"},
+                    "result": {"anyOf":[{"$ref":"#/components/schemas/Result"},{"type":"null"}],"description":"查询、核对和授权均已通过的本页结果。"},
+                    "inputs": {"type":"array","items":{"$ref":"#/components/schemas/InputStatus"},"description":"当前授权的接收进度，独立于历史筛选，下载不含该项。"}
+                }
+            },
+            "Disposition": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["status","checked_at","valid_until","incidents"],
+                "properties": {
+                    "status": {
+                        "type": "string",
+                        "enum": ["matched","unmatched","conflict","incomplete"],
+                        "description": "matched 核对一致、unmatched 未找到、conflict 矛盾、incomplete 资料不全。"
+                    },
+                    "checked_at": {"type":"string","format":"date-time","description":"读取运营资料时的数据库时刻。"},
+                    "valid_until": {"type":"string","format":"date-time","description":"分析读版本与原件最早的截止时刻。"},
+                    "incidents": {"type":"array","items":{"$ref":"#/components/schemas/IncidentStatus"},"description":"只返回确有该事实的事件，可能尚未建案。"}
+                }
+            },
+            "IncidentStatus": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["id","status","needs_review","cases"],
+                "properties": {
+                    "id": {"type":"string","description":"运营事件编号。"},
+                    "status": {"type":"string","description":"与运营台账中当前状态一致。"},
+                    "needs_review": {"type":"boolean","description":"人工结论后有新证据待核对。"},
+                    "merged_into": {"type":"string","description":"已有人工合并时的目标事件。"},
+                    "cases": {"type":"array","items":{"$ref":"#/components/schemas/CaseStatus"},"description":"只列此事件编号下现有的工单，不触发立单或通知。"}
+                }
+            },
+            "CaseStatus": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["id","status","due_at"],
+                "properties": {
+                    "id": {"type":"string","description":"当前域的工单编号。"},
+                    "status": {"type":"string","description":"运营系统中的实际办理状态。"},
+                    "due_at": {"type":"string","format":"date-time","description":"已生效的办理截止，不采用未批准的延期。"}
+                }
+            },
+            "Progress": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["receipt_id","status","processing"],
+                "properties": {
+                    "receipt_id": {"type":"string","description":"只允许持有同一来源身份的产品查询。"},
+                    "status": {"const":"stored","description":"stored 表示持久受理。"},
+                    "processing": {
+                        "type": "string",
+                        "enum": ["verified","published","withdrawn","superseded","limited","expired"],
+                        "description": "verified 已核验，published 已发布，superseded 已被替换，withdrawn 已撤回，limited 映射超限。expired 表示分析使用已经结束，仍在原件保留期内。"
+                    }
+                }
+            },
+            "Receipt": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["receipt_id","instance_id","source_epoch","event_id","status","received_at"],
+                "properties": {
+                    "receipt_id": {"type":"string","description":"平台生成的唯一回执号。"},
+                    "instance_id": {"type":"string","description":"原认证实例。"},
+                    "source_epoch": {"type":"string","description":"原生产周期。"},
+                    "event_id": {"type":"string","description":"原事件号。"},
+                    "status": {"const":"stored","description":"stored 只确认入库。"},
+                    "received_at": {"type":"string","format":"date-time","description":"首次接收时间，使用 UTC。"}
+                }
+            },
+            "Fault": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["code","request_id","retryable"],
+                "properties": {
+                    "code": {"type":"string","description":"机器可判别的固定错误代码。"},
+                    "request_id": {"type":"string","description":"此次失败的定位号。"},
+                    "retryable": {"type":"boolean","description":"仅容量限制或暂时不可用时允许重试。"}
+                }
+            },
+            "ManagementError": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["code"],
+                "properties": {
+                    "code": {"type":"string","enum":["invalid","unauthenticated","forbidden","expired","busy","unavailable","too_large","conflict"]}
+                }
+            },
+            "InputStatus": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["source","sensor","category","product_version","agreed","last_received_at","online","pending"],
+                "properties": {
+                    "source": {"type":"string"},
+                    "sensor": {"type":"string"},
+                    "category": {"type":"string","enum":["transaction.observed","alert.observed","mapping.observed"]},
+                    "product_version": {"type":"string"},
+                    "agreed": {"type":"boolean"},
+                    "last_received_at": {"type":["string","null"],"format":"date-time"},
+                    "online": {"type":"integer","minimum":0},
+                    "pending": {"type":"integer","minimum":0}
+                }
+            }
+        }
+    }
+}

@@ -29,7 +29,7 @@ def run(env, *args, data=None):
                    input=json.dumps(data).encode() if data is not None else b"")
 
 
-def certificates(work):
+def certificates(work, products=()):
     """为测试临时生成签发机构和两种不同用途的证书。仅允许回环 IPv4，文件随专用目录回收。"""
     def openssl(*args):
         """调用本机 OpenSSL，失败时上下文管理器会回收已生成的临时材料。"""
@@ -42,7 +42,7 @@ def certificates(work):
     opts = ["-config", "openssl.cnf", "-new", "-nodes", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256"]
     openssl("req", *opts, "-x509", "-days", "1", "-keyout", "ca.key", "-out", "ca.pem",
             "-subj", "/CN=Local fixture issuer", "-addext", "basicConstraints=critical,CA:TRUE")
-    for name in ("server", "client", "collector"):
+    for name in ("server", "client", "collector", *products):
         ext = "extendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1" if name == "server" else "extendedKeyUsage=clientAuth"
         (work / "extension").write_text("basicConstraints=critical,CA:FALSE\n" + ext + "\n")
         openssl("req", *opts, "-subj", "/CN=" + name, "-keyout", name + ".key", "-out", name + ".csr")
@@ -116,7 +116,7 @@ class Client:
             label = method + " " + path.split("?")[0]
             require(reply.status == expect, f"{label} 应返回 {expect}，实际为 {reply.status}")
             # 人员路径在机器入口没有注册，框架返回普通文本。已经注册的查单接口有单独的 JSON 缺件响应。
-            if expect == 404 and not path.startswith("/integration/v1/receipts/"):
+            if expect == 404 and not path.startswith(("/integration/v1/receipts/", "/integration/v2/receipts/")):
                 return None
             require(reply.getheader("Cache-Control") == "no-store", label + " 未禁止缓存")
             cookie = reply.getheader("Set-Cookie")

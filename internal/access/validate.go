@@ -56,7 +56,8 @@ func validPermissions(u User) bool {
 			if u.Role != "security_admin" {
 				return false
 			}
-		case "inventory.read", "address.read", "incidents.read", "network.read", "reports.export", "cases.manage", "assistant.read", "layout.share":
+		case "inventory.read", "address.read", "incidents.read", "network.read", "reports.export", "cases.manage", "assistant.read", "layout.share",
+			"analysis.read", "analysis.export", "analysis.evidence":
 			if u.Role == "auditor" || u.Role == "system_admin" {
 				return false
 			}

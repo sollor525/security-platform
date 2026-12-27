@@ -21,6 +21,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sollor525/security-platform/internal/access"
+	"github.com/sollor525/security-platform/internal/analysis"
+	"github.com/sollor525/security-platform/internal/analysisdb"
 	"github.com/sollor525/security-platform/internal/connectors"
 	"github.com/sollor525/security-platform/internal/inventory"
 	"github.com/sollor525/security-platform/internal/operations"
@@ -44,20 +46,28 @@ type action func(request) (any, error)
 
 // api 持有当前管理入口的连接池引用、路由及资源限额，不保存业务资料或明文登录材料。
 type api struct {
-	pool        *pgxpool.Pool  // 生命周期由主进程管理。
-	mux         *http.ServeMux // 只装载人员管理入口。
-	logins      chan struct{}  // 同时计算口令的数量上限。
-	subscribers chan struct{}  // 每个管理进程的活动订阅上限。
-	mu          sync.Mutex     // 保护本机登录限速计数。
-	window      time.Time      // 当前一分钟窗口的起点。
-	attempts    int            // 本窗口已受理的尝试数。
+	analysisSlots chan struct{}  // 分析与运营联查合计最多两个并行请求，为其他管理操作留出连接。
+	pool          *pgxpool.Pool  // 生命周期由主进程管理。
+	mux           *http.ServeMux // 只装载人员管理入口。
+	logins        chan struct{}  // 同时计算口令的数量上限。
+	subscribers   chan struct{}  // 每个管理进程的活动订阅上限。
+	mu            sync.Mutex     // 保护本机登录限速计数。
+	window        time.Time      // 当前一分钟窗口的起点。
+	attempts      int            // 本窗口已受理的尝试数。
 }
 
 // management 注册只允许人员访问的操作。登录及退出单独管理 Cookie，其他请求都要经过授权事务。
-func management(ctx context.Context, pool *pgxpool.Pool) http.Handler {
-	a := &api{pool: pool, mux: http.NewServeMux(), logins: make(chan struct{}, 4), subscribers: make(chan struct{}, 32)}
+func management(ctx context.Context, pool *pgxpool.Pool, reader analysis.Reader) http.Handler {
+	a := &api{analysisSlots: make(chan struct{}, 2), pool: pool, mux: http.NewServeMux(), logins: make(chan struct{}, 4), subscribers: make(chan struct{}, 32)}
 	a.reports()
 	a.assistance()
+	const analysisFields = "domain version export from to clock source sensor business direction call_id service native_id template protocol status state rule level object incident_id tx_page alert_page limit sort match method rule_version raw_level confidence suppressed gap"
+	a.register("GET /api/v1/analysis", "analysis.read", "analysis.read", analysisFields, func(r request) (any, error) {
+		return analysis.Read(r, r.tx, r.scope, reader, r.query)
+	})
+	a.register("GET /api/v1/analysis/operations", "analysis.read", "analysis.operations", "domain version alert_id", func(r request) (any, error) {
+		return analysis.LookupOperations(r, r.tx, r.scope, reader, r.query)
+	})
 	a.mux.HandleFunc("POST /api/v1/login", a.login)
 	a.mux.HandleFunc("POST /api/v1/logout", a.logout)
 	a.mux.HandleFunc("GET /api/v1/bootstrap", a.bootstrap)
@@ -103,6 +113,11 @@ func management(ctx context.Context, pool *pgxpool.Pool) http.Handler {
 
 // register 限制请求的大小和时间。先在事务内编码再提交，只有审计和授权复核通过才能写给浏览器。
 func (a *api) register(pattern, permission, name, fields string, fn action) {
+	// 慢分析查询在申请数据库连接前限流，给登录、撤权及原有工单留出连接。
+	var slots chan struct{}
+	if name == "analysis.read" || name == "analysis.operations" {
+		slots = a.analysisSlots
+	}
 	a.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 		query, err := parseQuery(r.URL.RawQuery, fields)
 		if err != nil {
@@ -119,8 +134,21 @@ func (a *api) register(pattern, permission, name, fields string, fn action) {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 		defer cancel()
+		auditName := name
+		if slots != nil {
+			select {
+			case slots <- struct{}{}:
+				defer func() { <-slots }()
+			default:
+				failure(w, errBusy)
+				return
+			}
+			if query.Has("export") {
+				auditName = "analysis.export"
+			}
+		}
 		var data []byte
-		err = access.WithSession(ctx, a.pool, token(r), permission, name, func(tx pgx.Tx, s access.Scope) error {
+		err = access.WithSession(ctx, a.pool, token(r), permission, auditName, func(tx pgx.Tx, s access.Scope) error {
 			// 浏览器的多个标签页共享 Cookie。旧页面不得把写操作交给刚刚切换的新账号。
 			expected := r.Header.Values("X-SP-Scope")
 			if len(expected) > 1 || len(expected) == 1 && expected[0] != s.Identity() {
@@ -228,9 +256,9 @@ func failure(w http.ResponseWriter, err error) {
 		status, code = 403, "forbidden"
 	case errors.Is(err, access.ErrConflict):
 		status, code = 409, "conflict"
-	case errors.Is(err, connectors.ErrExpired):
+	case errors.Is(err, connectors.ErrExpired), errors.Is(err, analysis.ErrExpired):
 		status, code = 410, "expired"
-	case errors.Is(err, errTooLarge):
+	case errors.Is(err, errTooLarge), errors.Is(err, analysisdb.ErrBudget):
 		status, code = 413, "too_large"
 	case errors.Is(err, errMediaType):
 		status, code = 415, "unsupported_media"

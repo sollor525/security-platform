@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sollor525/security-platform/internal/access"
+	"github.com/sollor525/security-platform/internal/analysis"
 	"github.com/sollor525/security-platform/internal/assistant"
 	"github.com/sollor525/security-platform/internal/connectors"
 	"github.com/sollor525/security-platform/internal/inventory"
@@ -62,6 +63,26 @@ func maintain(ctx context.Context, pool *pgxpool.Pool, o options, passwords io.R
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	switch o.command {
+	case "analysis-configure":
+		var c analysis.Config
+		if err := readObject(input, 1<<20, &c); err != nil {
+			return fmt.Errorf("读取分析设置：%w", err)
+		}
+		if err := analysis.Configure(ctx, pool, c); err != nil {
+			return operationError("配置观察域分析", err)
+		}
+		log.Printf("分析设置已生效，当前修订 %d", c.Rule.Revision)
+		return nil
+	case "analysis-preserve":
+		var r analysis.Preservation
+		if err := readObject(input, 4096, &r); err != nil {
+			return fmt.Errorf("读取分析保全指令：%w", err)
+		}
+		if err := analysis.Preserve(ctx, pool, r); err != nil {
+			return operationError("处理分析原件保全", err)
+		}
+		log.Print("原件与首次收件摘要一致，保全操作已完成")
+		return nil
 	case "retention":
 		return preserve(ctx, pool, input, passwords, os.Stdout)
 	case "regional-configure":

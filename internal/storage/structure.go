@@ -21,6 +21,8 @@ var requiredTables = []string{
 	"retention_policies", "retention_holds", "retention_archives",
 	"connector_positions",
 	"service_control", "recovery_history",
+	"analysis_policies", "analysis_domains", "analysis_agreements", "analysis_events", "analysis_batches", "analysis_views",
+	"analysis_quota",
 }
 
 var requiredViews = []string{"retention_catalogue"}

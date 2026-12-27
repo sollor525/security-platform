@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sollor525/security-platform/internal/access"
+	"github.com/sollor525/security-platform/internal/analysis"
 )
 
 // lockSource 按企业与实例串行化能力变更、原文查重和新件额度检查。锁在事务结束时释放。
@@ -122,6 +123,16 @@ func accept(ctx context.Context, tx pgx.Tx, s access.Source, e event, raw []byte
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return receipt{}, false, err
 	}
+	// 分析入口与本入口持有同一来源锁。不同协议的事件不能占用同一份原件身份。
+	var reused bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM security_platform.analysis_events
+        WHERE enterprise_id=$1 AND instance_id=$2 AND source_epoch=$3 AND event_id=$4)`,
+		s.EnterpriseID, s.ID, e.SourceEpoch, e.EventID).Scan(&reused); err != nil {
+		return receipt{}, false, err
+	}
+	if reused {
+		return receipt{}, false, access.ErrConflict
+	}
 	if len(raw) > s.MaxBodyBytes {
 		return receipt{}, false, errLarge
 	}
@@ -154,20 +165,34 @@ func accept(ctx context.Context, tx pgx.Tx, s access.Source, e event, raw []byte
 	return r, true, nil
 }
 
-// checkQuota 只计入本实例最近一秒新件和仍待处理的任务，已发布原件不占积压额度。
+// checkQuota 合计两个版本的来源预算，已发布的原件和同件重投不占用新件积压额度。
 func checkQuota(ctx context.Context, tx pgx.Tx, s access.Source, size int) error {
 	var count, bytesPending, perSecond int64
 	err := tx.QueryRow(ctx, `
-        SELECT count(*), coalesce(sum(octet_length(e.original)),0),
+        WITH waiting AS (
+            SELECT octet_length(e.original) AS size FROM security_platform.connector_jobs j
+                JOIN security_platform.connector_events e USING (receipt_id)
+                WHERE e.enterprise_id=$1 AND e.instance_id=$2 AND j.processing='pending'
+        )
+        SELECT count(*),coalesce(sum(size),0),
             (SELECT count(*) FROM security_platform.connector_events
              WHERE enterprise_id=$1 AND instance_id=$2 AND received_at>statement_timestamp()-interval '1 second')
-        FROM security_platform.connector_jobs j JOIN security_platform.connector_events e USING (receipt_id)
-        WHERE e.enterprise_id=$1 AND e.instance_id=$2 AND j.processing='pending'`,
+          + (SELECT count(*) FROM security_platform.analysis_events
+             WHERE enterprise_id=$1 AND instance_id=$2 AND received_at>statement_timestamp()-interval '1 second')
+        FROM waiting`,
 		s.EnterpriseID, s.ID).Scan(&count, &bytesPending, &perSecond)
 	if err != nil {
 		return err
 	}
 	if count >= int64(s.MaxPending) || bytesPending+int64(size) > s.MaxPendingBytes || perSecond >= int64(s.RatePerSecond) {
+		return errQuota
+	}
+	// 两类入口都持有同一来源锁。先扣除本件和原有业务积压，再核对所有启用分析域的占用。
+	fits, err := analysis.FitsPending(ctx, tx, s, int64(s.MaxPending)-count-1, s.MaxPendingBytes-bytesPending-int64(size))
+	if err != nil {
+		return err
+	}
+	if !fits {
 		return errQuota
 	}
 	return nil

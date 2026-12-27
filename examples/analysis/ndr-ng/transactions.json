@@ -1,0 +1,40 @@
+{
+    "transactions": [
+        {
+            "txn_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "transport": "tls",
+            "state": "complete",
+            "request": {
+                "observed_ns": "1797753600117000234",
+                "method": 2,
+                "status": 0,
+                "headers": "complete",
+                "body": "complete",
+                "wire_body_bytes": 18
+            },
+            "response": {
+                "observed_ns": "1797753600129000234",
+                "method": 2,
+                "status": 201,
+                "headers": "complete",
+                "body": "complete",
+                "wire_body_bytes": 33
+            }
+        },
+        {
+            "txn_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "transport": "tcp",
+            "state": "partial",
+            "request": null,
+            "response": {
+                "observed_ns": "1797753600011000234",
+                "method": 0,
+                "status": 404,
+                "headers": "complete",
+                "body": "missing",
+                "wire_body_bytes": 0
+            }
+        }
+    ],
+    "next_before_id": ""
+}

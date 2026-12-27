@@ -17,7 +17,9 @@ import (
 // MachineRoutes 只挂载到双向证书入口。产品和采集器各自核验证书、已登记的身份类别、范围和当前许可。
 func MachineRoutes(pool *pgxpool.Pool) http.Handler {
 	routes := http.NewServeMux()
-	routes.Handle("/integration/v1/", connectors.Handler(pool))
+	products := connectors.Handler(pool)
+	routes.Handle("/integration/v1/", products)
+	routes.Handle("/integration/v2/", products)
 	routes.HandleFunc("POST /integration/v1/regional", func(w http.ResponseWriter, r *http.Request) {
 		identity, err := connectors.Fingerprint(r)
 		if err != nil {

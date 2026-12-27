@@ -12,6 +12,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from urllib.parse import urljoin, urlsplit
@@ -120,8 +121,9 @@ def check_packages(env, postgres, directory, connection, race):
                        cwd=ROOT, check=True, env=package_env, timeout=150)
 
 
-def verify(directory, test_storage, business=False, browser=False, recovery=False, capacity=False, race=False, contract=None):
-    """在专属目录验证迁移、服务及恢复。传入校验器时同时核对实际接口，结束前停止本次实例。"""
+def verify(directory, test_storage, business=False, browser=False, recovery=False, capacity=False, race=False,
+           contract=None, analysis=False, preview=False):
+    """在专属目录验证迁移和服务。交互试用只保留本次分析会话，不将人工浏览计为自动验收。"""
     bindir = os.environ.get("PG_BINDIR")
     # 不继承调用方的连接参数和服务配置。数据库进程始终从私有目录启动。
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PG", "SP_"))}
@@ -166,6 +168,15 @@ def verify(directory, test_storage, business=False, browser=False, recovery=Fals
         for command in ("migrate", "migrate", "check"):
             subprocess.run([PLATFORM, command], cwd=ROOT, env=platform_env, timeout=15, check=True)
 
+        if analysis or preview:
+            from analysis_check import verify_analysis
+            # 分析样例使用不同的产品和人员许可，不与原有验收、迁移或恢复共用业务库。
+            postgres("createdb", "-h", directory, "-p", "5432", "-U", "smoke", "analysis_trial")
+            verify_analysis(dict(env, SP_DATABASE_URL=connection + " dbname=analysis_trial"),
+                            serve, browser, capacity, race, contract is not None,
+                            (postgres, directory, connection) if recovery else None, test_storage, preview)
+            if preview:
+                return
         with serve(platform_env) as port:
             request(port, "/livez", status="ok")
             request(port, "/readyz", status="ready")
@@ -199,8 +210,15 @@ if __name__ == "__main__":
     parser.add_argument("--browser", action="store_true", help="执行上述业务检查和 Playwright 页面回归")
     parser.add_argument("--recovery", action="store_true", help="使用本次临时库的逻辑备份验证隔离恢复与换主")
     parser.add_argument("--capacity", action="store_true", help="在本机合成样例上重复测量接收、查询和图表")
+    parser.add_argument("--analysis", action="store_true", help="用私有 ClickHouse 和独立的 PostgreSQL 库验证多来源分析")
+    parser.add_argument("--analysis-preview", action="store_true", help="在本机交互试用订单分析，按回车补交响应和结束试用")
     parser.add_argument("--race", action="store_true", help="运行实库测试时同时启用 Go 竞态检测")
     args = parser.parse_args()
+    if args.analysis_preview:
+        if any(value for key, value in vars(args).items() if key != "analysis_preview"):
+            parser.error("--analysis-preview 单独使用，自动验收请用 --analysis")
+        if not sys.stdin.isatty() or not sys.stdout.isatty():
+            parser.error("交互试用须从本地终端启动")
     if args.race and not args.test_storage:
         parser.error("--race 需与 --test-storage 一起使用")
     contract = None
@@ -214,10 +232,11 @@ if __name__ == "__main__":
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     work = Path(tempfile.mkdtemp(prefix="sp-smoke-", dir="/tmp"))
     try:
-        verify(work, args.test_storage, args.business, args.browser, args.recovery, args.capacity, args.race, contract)
+        verify(work, args.test_storage, args.business, args.browser, args.recovery, args.capacity, args.race, contract,
+               args.analysis, args.analysis_preview)
     finally:
         # 如果连停机都失败，不删除仍可能被数据库使用的目录。
         if any((work / folder / "postmaster.pid").exists() for folder in ("data", "second")):
             raise RuntimeError(f"未能确认临时数据库已停止，请检查 {work} 并在停机后清理")
         shutil.rmtree(work)
-    print("通过本地迁移、离线资源、断库恢复和正常退出检查")
+    print("分析试用已结束，临时实例已关闭" if args.analysis_preview else "通过本地迁移、离线资源、断库恢复和正常退出检查")

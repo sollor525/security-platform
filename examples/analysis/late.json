@@ -1,0 +1,29 @@
+{
+    "events": [
+        {
+            "schema_version": "2.0",
+            "product": "ndr-ng",
+            "instance_id": "net-a",
+            "domain": "east-prod",
+            "source_epoch": "export-1",
+            "event_id": "T3-response",
+            "category": "transaction.observed",
+            "sensor": "point-a",
+            "source_ref": "ref-T3-response",
+            "transaction": {
+                "native_id": "T3",
+                "connection_id": "C7",
+                "revision": 2,
+                "direction": "in",
+                "business_id": "shop",
+                "service_id": "orders",
+                "protocol": "http1",
+                "response": {
+                    "at": "2026-12-20T08:01:00.200Z",
+                    "status": 200,
+                    "bytes": 582
+                }
+            }
+        }
+    ]
+}

@@ -1,0 +1,253 @@
+{
+    "events": [
+        {
+            "schema_version": "2.0",
+            "product": "ndr-ng",
+            "instance_id": "net-a",
+            "domain": "east-prod",
+            "source_epoch": "export-1",
+            "event_id": "T1",
+            "category": "transaction.observed",
+            "sensor": "point-a",
+            "source_ref": "ref-T1",
+            "transaction": {
+                "native_id": "T1",
+                "connection_id": "C7",
+                "revision": 1,
+                "direction": "in",
+                "business_id": "shop",
+                "service_id": "orders",
+                "protocol": "http1",
+                "request": {
+                    "at": "2026-12-20T08:00:01Z",
+                    "method": "GET",
+                    "template": "order-query",
+                    "bytes": 160
+                },
+                "response": {
+                    "at": "2026-12-20T08:00:01.120Z",
+                    "status": 200,
+                    "bytes": 582
+                }
+            }
+        },
+        {
+            "schema_version": "2.0",
+            "product": "ndr-ng",
+            "instance_id": "net-a",
+            "domain": "east-prod",
+            "source_epoch": "export-1",
+            "event_id": "T2",
+            "category": "transaction.observed",
+            "sensor": "point-a",
+            "source_ref": "ref-T2",
+            "transaction": {
+                "native_id": "T2",
+                "connection_id": "C7",
+                "revision": 1,
+                "direction": "in",
+                "business_id": "shop",
+                "service_id": "orders",
+                "protocol": "http1",
+                "attempt_id": "attempt-2",
+                "request": {
+                    "at": "2026-12-20T08:00:03Z",
+                    "method": "GET",
+                    "template": "order-query",
+                    "bytes": 160
+                },
+                "response": {
+                    "at": "2026-12-20T08:00:03.480Z",
+                    "status": 503,
+                    "bytes": 124
+                }
+            }
+        },
+        {
+            "schema_version": "2.0",
+            "product": "ndr-ng",
+            "instance_id": "net-a",
+            "domain": "east-prod",
+            "source_epoch": "export-1",
+            "event_id": "T3",
+            "category": "transaction.observed",
+            "sensor": "point-a",
+            "source_ref": "ref-T3",
+            "transaction": {
+                "native_id": "T3",
+                "connection_id": "C7",
+                "revision": 1,
+                "direction": "in",
+                "business_id": "shop",
+                "service_id": "orders",
+                "protocol": "http1",
+                "request": {
+                    "at": "2026-12-20T08:00:59.900Z",
+                    "method": "GET",
+                    "template": "order-query",
+                    "bytes": 160
+                }
+            }
+        },
+        {
+            "schema_version": "2.0",
+            "product": "nta",
+            "instance_id": "net-b",
+            "domain": "east-prod",
+            "source_epoch": "export-1",
+            "event_id": "B9",
+            "category": "transaction.observed",
+            "sensor": "point-b",
+            "source_ref": "ref-B9",
+            "transaction": {
+                "native_id": "B9",
+                "connection_id": "C8",
+                "revision": 1,
+                "direction": "in",
+                "business_id": "shop",
+                "service_id": "orders",
+                "protocol": "http1",
+                "attempt_id": "attempt-2",
+                "request": {
+                    "at": "2026-12-20T08:00:03Z",
+                    "method": "GET",
+                    "template": "order-query",
+                    "bytes": 160
+                },
+                "response": {
+                    "at": "2026-12-20T08:00:03.460Z",
+                    "status": 503,
+                    "bytes": 124
+                }
+            }
+        },
+        {
+            "schema_version": "2.0",
+            "product": "ndr-ng",
+            "instance_id": "net-a",
+            "domain": "east-prod",
+            "source_epoch": "export-1",
+            "event_id": "A1",
+            "category": "alert.observed",
+            "sensor": "point-a",
+            "source_ref": "ref-A1",
+            "alert": {
+                "native_id": "A1",
+                "revision": 1,
+                "channel": "api",
+                "rule_id": "http-error",
+                "rule_version": "1",
+                "level": "H",
+                "severity": "high",
+                "confidence": "verified",
+                "object_id": "orders",
+                "direction": "in",
+                "business_id": "shop",
+                "transaction_id": "T2",
+                "observed_at": "2026-12-20T08:00:03Z"
+            }
+        },
+        {
+            "schema_version": "2.0",
+            "product": "ndr-ng",
+            "instance_id": "net-a",
+            "domain": "east-prod",
+            "source_epoch": "export-1",
+            "event_id": "A1-copy",
+            "category": "alert.observed",
+            "sensor": "point-a",
+            "source_ref": "ref-A1-copy",
+            "alert": {
+                "native_id": "A1",
+                "revision": 1,
+                "channel": "log",
+                "rule_id": "http-error",
+                "rule_version": "1",
+                "level": "H",
+                "severity": "high",
+                "confidence": "verified",
+                "object_id": "orders",
+                "direction": "in",
+                "business_id": "shop",
+                "transaction_id": "T2",
+                "observed_at": "2026-12-20T08:00:03Z"
+            }
+        },
+        {
+            "schema_version": "2.0",
+            "product": "nta",
+            "instance_id": "net-b",
+            "domain": "east-prod",
+            "source_epoch": "export-1",
+            "event_id": "A2",
+            "category": "alert.observed",
+            "sensor": "point-b",
+            "source_ref": "ref-A2",
+            "alert": {
+                "native_id": "A2",
+                "revision": 1,
+                "channel": "api",
+                "rule_id": "http-error",
+                "rule_version": "1",
+                "level": "H",
+                "severity": "high",
+                "confidence": "verified",
+                "object_id": "orders",
+                "direction": "in",
+                "business_id": "shop",
+                "transaction_id": "B9",
+                "observed_at": "2026-12-20T08:00:05Z"
+            }
+        },
+        {
+            "schema_version": "2.0",
+            "product": "nta",
+            "instance_id": "net-b",
+            "domain": "east-prod",
+            "source_epoch": "export-1",
+            "event_id": "A3",
+            "category": "alert.observed",
+            "sensor": "point-b",
+            "source_ref": "ref-A3",
+            "alert": {
+                "native_id": "A3",
+                "revision": 1,
+                "channel": "api",
+                "rule_id": "http-error",
+                "rule_version": "1",
+                "level": "H",
+                "severity": "high",
+                "confidence": "verified",
+                "object_id": "catalog",
+                "direction": "in",
+                "business_id": "shop",
+                "observed_at": "2026-12-20T08:00:06Z"
+            }
+        },
+        {
+            "schema_version": "2.0",
+            "product": "ndr-ng",
+            "instance_id": "net-a",
+            "domain": "east-prod",
+            "source_epoch": "export-1",
+            "event_id": "A4",
+            "category": "alert.observed",
+            "sensor": "point-a",
+            "source_ref": "ref-A4",
+            "alert": {
+                "native_id": "A4",
+                "revision": 1,
+                "channel": "api",
+                "rule_id": "http-error",
+                "rule_version": "1",
+                "level": "H",
+                "severity": "high",
+                "confidence": "verified",
+                "object_id": "orders",
+                "direction": "in",
+                "business_id": "shop",
+                "observed_at": null
+            }
+        }
+    ]
+}

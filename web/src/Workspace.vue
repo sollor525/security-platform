@@ -2,12 +2,13 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import {
     Activity, Bot, Building2, ChartNoAxesColumn, LayoutDashboard, ClipboardCheck, ShieldAlert, ClipboardList, Layers3, LogOut, Menu, Network, Router,
-    Cable, RefreshCw, Settings2, ShieldCheck, UserRound, X,
+    BellRing, Cable, ChartSpline, RefreshCw, Settings2, ShieldCheck, UserRound, X,
 } from '@lucide/vue'
 import type { Scope } from './client'
 import Assistant from './Assistant.vue'
 import Assets from './Assets.vue'
 import Administration from './Administration.vue'
+import Analysis from './Analysis.vue'
 import Operations from './Operations.vue'
 import Overview from './Overview.vue'
 import Reports from './Reports.vue'
@@ -23,12 +24,15 @@ const props = defineProps<{
     error: string // 退出失败等需要全局展示的消息。
 }>()
 const emit = defineEmits<{ logout: [], expire: [] }>()
+// 同一身份下只列允许进入的页面。key 用于页内切换，name 和 icon 用于导航，permission 为空表示无需额外授权。
 const menus = [
     { key: 'overview', name: '运营总览', permission: 'inventory.read', icon: LayoutDashboard },
     { key: 'assets', name: '资产中心', permission: 'inventory.read', icon: Layers3 },
     { key: 'topology', name: '拓扑分析', permission: 'inventory.read', icon: Network },
     { key: 'network', name: '区域采集', permission: 'network.read', icon: Router },
     { key: 'sources', name: '产品接入', permission: 'inventory.read', icon: Cable },
+    { key: 'transactions', name: '事务分析', permission: 'analysis.read', icon: ChartSpline },
+    { key: 'alerts', name: '告警分析', permission: 'analysis.read', icon: BellRing },
     { key: 'incidents', name: '安全事件', permission: 'incidents.read', icon: ShieldAlert },
     { key: 'cases', name: '工单中心', permission: 'incidents.read', icon: ClipboardCheck },
     { key: 'reports', name: '报告中心', permission: 'reports.export', icon: ChartNoAxesColumn },
@@ -37,10 +41,11 @@ const menus = [
     { key: 'audit', name: '操作审计', permission: 'audit.read', icon: ClipboardList },
     { key: 'status', name: '运行状态', permission: '', icon: Activity },
 ].filter(item => !item.permission || (props.scope.permissions.includes(item.permission)
+    && !(props.scope.restricted && item.permission === 'analysis.read')
     && (props.scope.domains.length > 0 || ['audit', 'settings'].includes(item.key))))
 
 const page = ref(menus.find(item => item.key === 'assets')?.key ?? menus[0].key)
-const singleDomain = computed(() => ['overview', 'sources', 'incidents', 'cases', 'reports', 'assistant'].includes(page.value))
+const singleDomain = computed(() => ['overview', 'sources', 'transactions', 'alerts', 'incidents', 'cases', 'reports', 'assistant'].includes(page.value))
 const domain = ref(props.scope.domains.length === 1 || singleDomain.value ? props.scope.domains[0] ?? '' : '')
 const selected = ref('')
 const menuOpen = ref(false)
@@ -48,6 +53,7 @@ const dirty = ref(false)
 const refresh = ref(0)
 const shares = ref(0)
 const knowledge = ref(0)
+const invalidAnalysis = ref(0) // 权限、范围失效或订阅中断时，使当前的分析结果和下载立即失效。
 const changed = ref(false)
 const connection = ref<'starting' | 'ready' | 'offline'>('starting')
 const heading = computed(() => menus.find(item => item.key === page.value)?.name)
@@ -93,6 +99,7 @@ function subscribe() {
         connection.value = 'offline'
         shares.value++
         knowledge.value++
+        invalidAnalysis.value++
         failures++
         if (failures >= 4) {
             emit('expire')
@@ -120,13 +127,14 @@ function subscribe() {
             emit('expire')
             return
         }
-        if (!['ready', 'changed', 'current', 'shares_changed', 'knowledge_changed'].includes(status)) {
+        if (!['ready', 'changed', 'current', 'shares_changed', 'knowledge_changed', 'analysis_changed'].includes(status)) {
             disconnected()
             return
         }
         expectStatus()
         if (status === 'shares_changed') shares.value++
         if (status === 'knowledge_changed') knowledge.value++
+        if (status === 'analysis_changed') invalidAnalysis.value++
         if (status.endsWith('changed') || connection.value === 'offline') changed.value = true
         connection.value = 'ready'
         failures = 0
@@ -224,6 +232,8 @@ onBeforeUnmount(unsubscribe)
                 <p v-else-if="changed" class="notice" role="status">可见资料有更新。<button class="link" @click="reload">刷新当前页</button></p>
                 <Overview v-if="page === 'overview'" :domain="domain" :refresh="refresh" :scope="scope" @open="open" />
                 <ProductSources v-if="page === 'sources'" :domain="domain" :refresh="refresh" />
+                <Analysis v-if="page === 'transactions' || page === 'alerts'" :key="page" :section="page"
+                    :scope="scope" :domain="domain" :refresh="refresh" :invalid="invalidAnalysis" :offline="connection === 'offline'" />
                 <Reports v-if="page === 'reports'" :scope="scope" :domain="domain" :refresh="refresh" :shares="shares" />
                 <Assets v-if="page === 'assets'" :scope="scope" :domain="domain" :selected="selected" :refresh="refresh" @topology="open('topology', $event)" @operation="open('incidents', $event)" />
                 <Topology v-if="page === 'topology'" :scope="scope" :domain="domain" :selected="selected" :refresh="refresh"

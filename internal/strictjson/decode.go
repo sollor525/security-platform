@@ -7,9 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
+
+// 外部时间最细到纳秒。标准解码可能静默截断更高精度，也可能接受无效的时区偏移。
+var timestamp = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
 
 // Decode 解码调用方已限制长度的单个对象。目标须为非空指针，任何错误都应丢弃目标，不向用户回显原始输入。
 func Decode(data []byte, target any) error {
@@ -49,6 +54,11 @@ func check(dec *json.Decoder, t reflect.Type, depth int) error {
 	}
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
+	}
+	if t == reflect.TypeFor[time.Time]() && token != nil {
+		if value, ok := token.(string); !ok || !timestamp.MatchString(value) {
+			return errors.New("时间须带有效时区，秒的小数部分最多九位")
+		}
 	}
 	switch token {
 	case json.Delim('{'):

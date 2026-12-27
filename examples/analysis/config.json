@@ -1,0 +1,49 @@
+{
+    "enterprise_id": "11111111-1111-4111-8111-111111111111",
+    "domain": "east-prod",
+    "enabled": true,
+    "retention_seconds": 604800,
+    "grants": [
+        {
+            "source": "net-a",
+            "sensor": "point-a",
+            "product": "ndr-ng",
+            "product_version": "sample-1",
+            "categories": [
+                "transaction.observed",
+                "alert.observed"
+            ]
+        },
+        {
+            "source": "net-b",
+            "sensor": "point-b",
+            "product": "nta",
+            "product_version": "sample-1",
+            "categories": [
+                "transaction.observed",
+                "alert.observed"
+            ]
+        }
+    ],
+    "rule": {
+        "revision": 1,
+        "primary_source": "net-a",
+        "primary_sensor": "point-a",
+        "trusted": [
+            {
+                "source": "net-a",
+                "sensor": "point-a",
+                "scope": "order-service"
+            },
+            {
+                "source": "net-b",
+                "sensor": "point-b",
+                "scope": "order-service"
+            }
+        ],
+        "max_skew_ms": 100,
+        "window_seconds": 300,
+        "min_facts": 2,
+        "min_sources": 2
+    }
+}

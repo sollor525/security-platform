@@ -1,8 +1,10 @@
 # 本机开发版验收记录
 
-2026 年 12 月 27 日在隔离环境执行[验收方案](handbook/ACCEPTANCE.md)中的本地用例。表中“通过”只覆盖写明的操作和输入，使用[合成资料](../examples/)、临时证书和专用数据库。现场产品与设备兼容、真实通知和模型、企业身份、自动切换与试点容量均未执行，所需条件见[任务清单](TASKS.md)。
+2026 年 12 月 27 日在隔离环境执行[验收方案](handbook/ACCEPTANCE.md)中的 S01～S22（含 S03a、S10a）及 [S23 监听资料联验](#nsm-监听资料联验)。表中“通过”只覆盖写明的操作和输入，使用[合成资料](../examples/)、临时证书和专用数据库。现场产品与设备兼容、真实通知和模型、企业身份、自动切换与试点容量均未执行，所需条件见[任务清单](TASKS.md)。
 
 ## 环境和复验
+
+以下环境、包数量和测量值对应原独立管理版。加入分析能力后的完整回归、试用包及 NSM 复测见[分析验收记录](ANALYSIS_VALIDATION.md)。
 
 本次使用 Linux x86_64，WSL2 内核 6.18.33.2，Intel Core i9-12900H，进程可用 20 个逻辑处理器，系统可见约 31 GiB 内存。未固定专用磁盘或独占处理器。工具为 Go 1.25.0、PostgreSQL 16.16、Python 3.8.10、Node.js 24.18.0、npm 11.16.0、Playwright 1.60.0 和无头 Chromium 148.0.7778.96。
 
@@ -15,7 +17,7 @@ python3 -B scripts/smoke.py --test-storage --race --browser --capacity --recover
 
 ## 离线试用包
 
-三个程序均按 Linux amd64 静态构建。按[离线试用指南](OFFLINE.md)两次打包，结果逐字节相同。只提供系统 Python 时，执行 `python3 -B scripts/package.py --verify` 也能核对现有包。`build/security-platform-linux.tar.gz` 共 15,708,257 字节，含 37 个文件。整包 SHA-256 为 `fee531001299c500fa929f134b96e1e8103eabd734524198aab6c0fc123b4467`。`VERSIONS.json` 中程序与页面的联合摘要为 `bcf972d4d6f3fd964c15c0949c25104eac715c2e2f24299f3755cb3fc4445b9e`。这些值对应本轮本机构建，重新构建或更换文件后应从实际产物重新取值。
+以下保留独立管理版的历史结果。新增转换器后的四程序试用包见[分析验收记录](ANALYSIS_VALIDATION.md)。原三个程序均按 Linux amd64 静态构建。按[离线试用指南](OFFLINE.md)两次打包，结果逐字节相同。只提供系统 Python 时，执行 `python3 -B scripts/package.py --verify` 也能核对现有包。`build/security-platform-linux.tar.gz` 共 15,708,257 字节，含 37 个文件。整包 SHA-256 为 `fee531001299c500fa929f134b96e1e8103eabd734524198aab6c0fc123b4467`。`VERSIONS.json` 中程序与页面的联合摘要为 `bcf972d4d6f3fd964c15c0949c25104eac715c2e2f24299f3755cb3fc4445b9e`。这些值对应本轮本机构建，重新构建或更换文件后应从实际产物重新取值。
 
 在构建机执行 `python3 -B scripts/trial.py`，确认与当前构建一致后才在空目录解包。包内文件清单校验、20 条采样摘要、只读演练以及包内程序独立启动的 `--business` 检查均通过。
 
@@ -46,6 +48,28 @@ python3 -B scripts/smoke.py --test-storage --race --browser --capacity --recover
 | S20 | 通过。向专库注入写满错误，未提交不确认。核对重投保护、保全、归档读回与审计失败。未填满宿主机磁盘 | `TestPostgresConnector/DiskFull`、`TestRetentionLifecycle` |
 | S21 | 通过。逻辑备份还原到新库，旧登录、分享、知识许可、处理者和旧清单失效。首次引入处理权时旧授权先隔离。并发升级排队超过 5 秒仍可继续，调用方可提前取消。核验未决任务、受限工作台、分步开放及格式不兼容 | `TestRecoveryLifecycle`、`TestMigrationLifecycle`、`TestMigrationQueue`、`TestUpgradeWithPolicies`、`recovery.py`、`restricted.png` |
 | S22 | 完成本机实测。未约定单站点容量和时延验收值 | `capacity.py`、`measure.cjs` |
+
+## NSM 监听资料联验
+
+2026 年 12 月 27 日世界时 12:46:16 至 12:46:37 独立复验 [S23](handbook/ACCEPTANCE.md#多平台与分析验收)，脚本退出码为 0。使用合成主机消息、临时证书、独立 PostgreSQL 16 数据库和仅启用回环的网络。统一平台对应 `4cf76c8`，NSM 取自基于 `d0cbce4` 的工作区，含未提交变更。以下为复验前后均一致的 SHA-256 文件摘要。
+
+| 文件 | 摘要 |
+| --- | --- |
+| 统一平台 `build/platform` | `4b13952f76891afa4e8f7720f9645ed1a64a66f4294db7a10e2085281a27b094` |
+| NSM `platform/var/nsm-platform` | `b901662607d8f56c50d8ef18cecf8080844156f47f6ab2e82a085332815c934c` |
+| NSM `platform/var/nsm-bridge` | `8e314fe72689ebabdc83af3763ddfba5dc157402e18b6c9453c37bef3ec9a829` |
+| NSM `platform/tests/bridge.py` | `28297119dc39b2fe992c0751a7c555127baceece43b87b32994568059f74aeff` |
+
+1. **模拟统一平台**。验证独立身份、完整库存、断开后主机继续收件、丢失回执后按原文重投、错配暂停、限额、退避、跨库存轮换、并发、变组与撤权。
+2. **运行双方程序**。统一平台持久受理后，在 NSM 临时库制造本地回执绑定失败。再次交付仍为相同字节、事件号、截止时间和首次回执。两次提交共一份监听原件。运行 `worker -once` 前后，查单从 `pending`（待核验）变为 `published`（已发布）。统一平台撤权后拒绝新件，出口暂停，原件仍为一份。
+
+复验时按 NSM 的 `platform/BRIDGE.md` 准备两个程序、OpenSSL 及 Linux 命名空间权限。在 NSM 的 `platform/` 下，将环境变量 `PG_BINDIR` 指向 PostgreSQL 16 工具目录，`SECURITY_PLATFORM` 指向已构建的统一平台程序绝对路径，执行以下命令。
+
+```sh
+unshare --net --mount --pid --fork --kill-child --mount-proc -- bash -ec 'ip link set lo up; exec python3 -B tests/bridge.py --security-platform "$SECURITY_PLATFORM"'
+```
+
+S23 通过了上述只读监听范围。现场设备、定时交付、事务和告警出口均未验证。S24～S32 的合成分析、双库故障、页面、负载及恢复结果另见[分析验收记录](ANALYSIS_VALIDATION.md)。下文仍保留原有独立管理用例的测量结果。
 
 ## 负载和计时口径
 

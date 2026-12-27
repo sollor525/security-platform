@@ -23,6 +23,7 @@ QUEUED_SECONDS = 0.2
 DOMAIN = "west-prod"
 BASE_QUERY = "/inventory?domain=" + DOMAIN
 FORMAT = "security-platform-capacity-v1"
+ANALYSIS_FORMAT = "security-platform-analysis-capacity-v1"
 
 
 def distribution(values):
@@ -222,15 +223,19 @@ def query_load(clients, before, current):
 
 def write_measurement(report):
     """只更新本项目 build 下本脚本生成的单份证据。先写完临时文件再原子发布，拒绝链接或无关文件。"""
-    target = ROOT / "build" / "measurement.json"
-    configured = os.environ.get("SP_MEASUREMENT_FILE", "build/measurement.json")
-    require(ROOT / configured == target and target.parent.resolve() == target.parent,
-            "SP_MEASUREMENT_FILE 只允许本项目 build/measurement.json")
+    kind = report["format"]
+    require(kind in (FORMAT, ANALYSIS_FORMAT), "不支持的测量格式")
+    # 两套负载分开保留一份记录，分析检查不能覆盖独立工作台的测量结果。
+    target = ROOT / "build" / ("analysis-measurement.json" if kind == ANALYSIS_FORMAT else "measurement.json")
+    require(target.parent.resolve() == target.parent, "容量记录目录不能是链接")
+    if kind == FORMAT:
+        configured = os.environ.get("SP_MEASUREMENT_FILE", "build/measurement.json")
+        require(ROOT / configured == target, "SP_MEASUREMENT_FILE 只允许本项目 build/measurement.json")
     require(not target.is_symlink(), "容量证据路径不能是符号链接")
     if target.exists():
         require(target.is_file() and target.stat().st_size < 1024 * 1024, "容量证据路径被其他文件占用")
         previous = json.loads(target.read_text(encoding="utf-8"))
-        require(isinstance(previous, dict) and previous.get("format") == FORMAT, "已有文件不是本脚本生成的容量证据")
+        require(isinstance(previous, dict) and previous.get("format") == kind, "已有文件不是本脚本生成的容量证据")
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent, prefix=".measurement-", delete=False) as output:
         temporary = Path(output.name)
         try:
