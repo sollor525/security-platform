@@ -1,104 +1,143 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import {
-    CircleAlert, CircleCheck, Database, Info, LoaderCircle, LockKeyhole,
-    Package, RotateCw, Server, ShieldCheck,
-} from '@lucide/vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { ArrowLeft, ArrowRight, LoaderCircle, ShieldCheck } from '@lucide/vue'
+import { api, APIError, message, setIdentity, type Scope } from './client'
+import Status from './Status.vue'
+import Workspace from './Workspace.vue'
 
-// 一次检查的三个结果只在同一轮全部结束后公布，null 表示未能核实。
-const checking = ref(true)
-const alive = ref(false)
-const database = ref<boolean | null>(null)
-const assets = ref(false)
-const checkedAt = ref('')
-const ready = computed(() => alive.value && database.value && assets.value)
+const scope = shallowRef<Scope | null>(null)
+const enterprise = ref('')
+const principal = ref('')
+const password = ref('')
+const loading = ref(true)
+const busy = ref(false)
+const error = ref('')
+const loginPage = ref(location.hash === '#login')
+const channel = new BroadcastChannel('sp-session')
+const heading = computed(() => loginPage.value ? '登录工作台' : '运行状态')
 
-// 页面只信任本机约定的状态码和正文，超时或响应不完整时保留“未确认”。
-async function probe(path: '/livez' | '/readyz'): Promise<boolean | null> {
+// 匿名入口只允许两个页面。URL 中不保留企业、人员、对象编号或查询内容。
+function navigate(login: boolean) {
+    loginPage.value = login
+    password.value = ''
+    error.value = ''
+    history.replaceState(null, '', login ? '#login' : location.pathname)
+    document.title = heading.value + ' · 统一安全运营平台'
+}
+
+// 登录、退出和撤权都丢弃原有的订阅、请求与内存中的筛选条件。
+function replaceScope(next: Scope | null) {
+    setIdentity(next)
+    scope.value = next
+    password.value = ''
+    error.value = ''
+    if (next) history.replaceState(null, '', location.pathname)
+}
+
+// 授权失效或同浏览器其他标签页切换账号时只清除本页，不退出新账号。
+function expire() {
+    if (!scope.value && !busy.value && !loading.value) return
+    replaceScope(null)
+    navigate(true)
+    error.value = '会话已变更或失效，请重新登录。'
+}
+
+// 浏览器恢复缓存页面时再次核验身份，服务不可用时只保留本机诊断。
+async function restore() {
+    loading.value = true
     try {
-        const response = await fetch(path, { cache: 'no-store', signal: AbortSignal.timeout(5000) })
-        const result = await response.json()
-        if (response.status === 200 && result.status === (path === '/livez' ? 'ok' : 'ready')) {
-            return true
-        }
-        if (path === '/readyz' && response.status === 503 && result.status === 'unavailable') {
-            return false
-        }
-    } catch {
-        // 连接中断或正文不可解析时，不能据此判定数据库发生故障。
-        return null
+        const saved = await api<Scope | null>('/bootstrap')
+        replaceScope(saved)
+        if (!saved) navigate(loginPage.value)
+    } catch (reason) {
+        if (!(reason instanceof DOMException && reason.name === 'AbortError')) error.value = message(reason)
+    } finally {
+        loading.value = false
     }
-    return null
 }
 
-// 按钮在检查期间禁用。页面脚本运行时还需确认配套样式已经生效。
-async function refresh() {
-    checking.value = true
-    const [live, storage] = await Promise.all([probe('/livez'), probe('/readyz')])
-    alive.value = live === true
-    database.value = storage
-    assets.value = getComputedStyle(document.documentElement).getPropertyValue('--console-loaded').trim() === '1'
-    checkedAt.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
-    checking.value = false
+// 一次只允许一项身份操作，口令不进入 URL、日志或持久化状态。
+async function login() {
+    if (busy.value) return
+    busy.value = true
+    error.value = ''
+    try {
+        const next = await api<Scope>('/login', {
+            method: 'POST',
+            body: JSON.stringify({ enterprise_id: enterprise.value.trim(), principal_id: principal.value.trim(), password: password.value }),
+        })
+        replaceScope(next)
+        channel.postMessage('changed')
+    } catch (reason) {
+        error.value = reason instanceof APIError && reason.status === 401
+            ? '无法登录，请核对企业编号、账号、口令和账号状态。' : message(reason)
+    } finally {
+        password.value = ''
+        busy.value = false
+    }
 }
 
-// 每行给出本轮检查对象、检查范围、是否通过及具体结果。图标仅辅助区分。
-const rows = computed(() => [
-    {
-        icon: Server, name: '中心服务', detail: '本机管理入口',
-        ok: alive.value, status: alive.value ? '运行中' : '未确认',
-    },
-    {
-        icon: Database, name: '事务存储', detail: 'PostgreSQL 连接与结构版本',
-        ok: database.value, status: database.value === null ? '未确认' : database.value ? '正常' : '未就绪',
-    },
-    {
-        icon: Package, name: '离线资源', detail: '页面脚本与样式',
-        ok: assets.value, status: assets.value ? '已加载' : '样式缺失',
-    },
-])
+// 只有收到服务端注销确认才显示退出成功。失败时保留重试入口，避免误以为会话已作废。
+async function logout() {
+    if (busy.value) return
+    busy.value = true
+    error.value = ''
+    try {
+        await api('/logout', { method: 'POST' })
+        replaceScope(null)
+        navigate(true)
+        channel.postMessage('changed')
+    } catch (reason) {
+        error.value = '未能确认退出。' + message(reason)
+    } finally {
+        busy.value = false
+    }
+}
 
-onMounted(refresh)
+// 离开标签页的历史条目前先清空业务页面，返回时重新取身份。
+function leave(event: PageTransitionEvent) {
+    if (!event.persisted) return
+    replaceScope(null)
+    loading.value = true
+}
+
+// 浏览器从历史缓存重新显示本页时没有普通的首次挂载过程。
+function resume(event: PageTransitionEvent) {
+    if (event.persisted) void restore()
+}
+
+onMounted(() => {
+    channel.onmessage = expire
+    window.addEventListener('session-expired', expire)
+    window.addEventListener('pagehide', leave)
+    window.addEventListener('pageshow', resume)
+    void restore()
+})
+onBeforeUnmount(() => {
+    channel.close()
+    window.removeEventListener('session-expired', expire)
+    window.removeEventListener('pagehide', leave)
+    window.removeEventListener('pageshow', resume)
+})
 </script>
 
 <template>
-    <header>
-        <strong><ShieldCheck aria-hidden="true" />统一安全运营平台</strong>
-        <span><LockKeyhole aria-hidden="true" />本地只读</span>
-    </header>
-    <main>
-        <div class="title">
-            <h1>运行状态</h1>
-            <button type="button" :disabled="checking" @click="refresh">
-                <RotateCw aria-hidden="true" :class="{ spin: checking }" />
-                {{ checking ? '检查中' : '重新检查' }}
-            </button>
-        </div>
-        <section role="status" class="summary" :class="{ pending: checking, warning: !checking && !ready }">
-            <LoaderCircle v-if="checking" class="spin" aria-hidden="true" />
-            <CircleCheck v-else-if="ready" aria-hidden="true" />
-            <CircleAlert v-else aria-hidden="true" />
-            <div>
-                <h2>{{ checking ? '正在检查基础服务' : ready ? '基础服务已就绪' : '部分检查未通过' }}</h2>
-                <p>{{ checking ? '等待本机响应' : '检查时间　' + checkedAt }}</p>
-            </div>
-        </section>
-        <h2>检查项</h2>
-        <ul :aria-busy="checking">
-            <li v-for="row in rows" :key="row.name">
-                <component :is="row.icon" class="item-icon" aria-hidden="true" />
-                <div>
-                    <h3>{{ row.name }}</h3>
-                    <p>{{ row.detail }}</p>
-                </div>
-                <span class="result" :class="{ pending: checking, warning: !checking && !row.ok }">
-                    <LoaderCircle v-if="checking" class="spin" aria-hidden="true" />
-                    <CircleCheck v-else-if="row.ok" aria-hidden="true" />
-                    <CircleAlert v-else aria-hidden="true" />
-                    {{ checking ? '检查中' : row.status }}
-                </span>
-            </li>
-        </ul>
-        <p class="note"><Info aria-hidden="true" />检查范围仅限本机，不会连接外部产品或设备。</p>
+    <div v-if="loading" class="waiting" role="status"><LoaderCircle class="spin" />正在核对会话</div>
+    <Workspace v-else-if="scope" :scope="scope" :busy="busy" :error="error" @logout="logout" @expire="expire" />
+    <main v-else-if="loginPage" class="login-page">
+        <form class="login-form" @submit.prevent="login">
+            <div class="brand"><ShieldCheck aria-hidden="true" />统一安全运营平台</div>
+            <h1>登录工作台</h1>
+            <label>企业编号<input v-model="enterprise" required autocomplete="organization" placeholder="企业唯一编号" maxlength="36"></label>
+            <label>账号<input v-model="principal" required autocomplete="username" placeholder="本地账号" maxlength="128"></label>
+            <label>口令<input v-model="password" required type="password" autocomplete="current-password" maxlength="72" placeholder="请输入口令"></label>
+            <p v-if="error" role="alert">{{ error }}</p>
+            <button type="submit" class="primary" :disabled="busy">{{ busy ? '正在核对' : '登录' }}<ArrowRight /></button>
+            <button type="button" class="link" :disabled="busy" @click="navigate(false)"><ArrowLeft />返回运行状态</button>
+        </form>
     </main>
+    <div v-else class="diagnostics">
+        <p v-if="error" role="alert">{{ error }}</p>
+        <Status @login="navigate(true)" />
+    </div>
 </template>

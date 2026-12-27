@@ -1,0 +1,23 @@
+{
+    "schema_version": "1.0",
+    "product": "nsm",
+    "instance_id": "nsm-east",
+    "source_epoch": "export-03",
+    "event_id": "evt-42",
+    "category": "asset.observed",
+    "domain": "east-prod",
+    "observed_at": "2026-12-20T08:00:00Z",
+    "source_ref": "record-71",
+    "asset": {
+        "type": "listener",
+        "native_id": "listener-7",
+        "revision": "12",
+        "parent_id": "host-17"
+    },
+    "data": {
+        "transport": "tcp",
+        "address": "2001:db8::17",
+        "port": 443,
+        "quality": "complete"
+    }
+}

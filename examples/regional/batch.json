@@ -1,0 +1,28 @@
+{
+    "domain": "east-prod",
+    "lease": 1,
+    "cycle": "run-a",
+    "sequence": 1,
+    "readings": [
+        {"id":"obs-01","item_id":"port-a7-rx","device_epoch":"unit-1","observed_at":"2026-01-10T08:01:00Z","status":"ok","attempt":1,"elapsed_ms":10,"counter":{"boot":"boot-a","width_bits":64,"bytes":1000000,"continuity":"continuous"}},
+        {"id":"obs-02","item_id":"port-a7-rx","device_epoch":"unit-1","observed_at":"2026-01-10T08:02:00Z","status":"ok","attempt":1,"elapsed_ms":10,"counter":{"boot":"boot-a","width_bits":64,"bytes":8500000,"continuity":"continuous"}},
+        {"id":"obs-03","item_id":"port-a7-rx","device_epoch":"unit-1","observed_at":"2026-01-10T08:03:00Z","status":"ok","attempt":1,"elapsed_ms":10,"counter":{"boot":"boot-a","width_bits":64,"bytes":16000000,"continuity":"continuous"}},
+        {"id":"obs-04","item_id":"port-a7-rx","device_epoch":"unit-1","observed_at":"2026-01-10T08:04:00Z","status":"ok","attempt":1,"elapsed_ms":10,"counter":{"boot":"boot-a","width_bits":64,"bytes":16075000,"continuity":"continuous"}},
+        {"id":"obs-05","item_id":"port-a7-rx","device_epoch":"unit-1","observed_at":"2026-01-10T08:05:00Z","status":"ok","attempt":1,"elapsed_ms":10,"counter":{"boot":"boot-a","width_bits":64,"bytes":16150000,"continuity":"continuous"}},
+        {"id":"obs-06","item_id":"port-a7-rx","device_epoch":"unit-1","observed_at":"2026-01-10T08:06:00Z","status":"ok","attempt":1,"elapsed_ms":10,"counter":{"boot":"boot-a","width_bits":64,"bytes":23650000,"continuity":"continuous"}},
+        {"id":"obs-07","item_id":"link-notice","device_epoch":"unit-1","observed_at":"2026-01-10T08:06:01Z","status":"ok","attempt":1,"elapsed_ms":10,"notification":{"kind":"link_down"}},
+        {"id":"obs-08","item_id":"restart-notice","device_epoch":"unit-1","observed_at":"2026-01-10T08:06:02Z","status":"ok","attempt":1,"elapsed_ms":10,"notification":{"kind":"restart"}},
+        {"id":"obs-09","item_id":"neighbor","device_epoch":"unit-1","observed_at":"2026-01-10T08:06:03Z","status":"ok","attempt":1,"elapsed_ms":10,"neighbor":{"chassis_type":"local","chassis_id":"sw-02","port_type":"local","port_id":"sw-02-12"},"ttl_seconds":120},
+        {"id":"obs-10","item_id":"syslog","device_epoch":"unit-1","status":"ok","attempt":1,"elapsed_ms":10,"notification":{"kind":"fault","facility":3,"severity":4}},
+        {"id":"obs-11","item_id":"cpu","device_epoch":"unit-1","observed_at":"2026-01-10T08:06:04Z","status":"ok","attempt":1,"elapsed_ms":10,"value":34.5},
+        {"id":"obs-12","item_id":"yang-link","device_epoch":"unit-1","observed_at":"2026-01-10T08:06:05Z","status":"ok","attempt":1,"elapsed_ms":10,"state":"up"},
+        {"id":"obs-13","item_id":"yang-resource","device_epoch":"unit-1","observed_at":"2026-01-10T08:06:06Z","status":"ok","attempt":1,"elapsed_ms":10,"resource":{"scope":"yang-if-2018","id":"if-7"}},
+        {"id":"obs-14","item_id":"sync","device_epoch":"unit-1","observed_at":"2026-01-10T08:06:07Z","status":"sync_lost","attempt":1,"elapsed_ms":10},
+        {"id":"obs-15","item_id":"netflow","device_epoch":"unit-1","observed_at":"2026-01-10T08:06:08Z","status":"ok","attempt":1,"elapsed_ms":10,"flow":{"exporter":"east-read","observation_domain":"export-east","template":"flow-v1","bytes":1600,"sample_every":0}},
+        {"id":"obs-16","item_id":"ipfix","device_epoch":"unit-1","observed_at":"2026-01-10T08:06:09Z","status":"template_missing","attempt":1,"elapsed_ms":10},
+        {"id":"obs-17","item_id":"sflow","device_epoch":"unit-1","observed_at":"2026-01-10T08:06:10Z","status":"ok","attempt":1,"elapsed_ms":10,"flow":{"exporter":"east-read","observation_domain":"export-east","template":"flow-v1","bytes":1600,"sample_every":100}},
+        {"id":"obs-18","item_id":"cloud","device_epoch":"unit-1","observed_at":"2026-01-10T08:06:11Z","status":"pagination_failed","attempt":1,"elapsed_ms":10},
+        {"id":"obs-19","item_id":"cluster","device_epoch":"unit-1","observed_at":"2026-01-10T08:06:12Z","status":"ok","attempt":1,"elapsed_ms":10,"resource":{"scope":"cluster-east","id":"workload-17"}},
+        {"id":"obs-20","item_id":"temperature","device_epoch":"unit-1","observed_at":"2026-01-10T08:06:13Z","status":"ok","attempt":1,"elapsed_ms":10,"value":26.5}
+    ]
+}

@@ -23,18 +23,18 @@ SERVE_ARGS = ("serve", "-listen", "127.0.0.1:0")
 
 
 @contextmanager
-def serve(env):
-    """启动本机服务，从日志读取随机端口。无论验收成败都终止并回收子进程。"""
+def serve(env, args=SERVE_ARGS):
+    """启动本机人员或产品入口，从日志读取随机端口。无论验收成败都回收子进程。"""
     with tempfile.TemporaryFile() as log:
         server = subprocess.Popen(
-            [PLATFORM, *SERVE_ARGS], cwd=ROOT, env=env,
+            [PLATFORM, *args], cwd=ROOT, env=env,
             stdout=log, stderr=subprocess.STDOUT,
         )
         try:
             # 按偏移读取，不改变子进程写日志的位置，也不因启动失败而阻塞。
             deadline = time.monotonic() + 10
             while server.poll() is None and time.monotonic() < deadline:
-                match = re.search(rb"http://127\.0\.0\.1:(\d+)", os.pread(log.fileno(), 8192, 0))
+                match = re.search(rb"https?://127\.0\.0\.1:(\d+)", os.pread(log.fileno(), 8192, 0))
                 if match:
                     yield int(match.group(1))
                     break
@@ -97,8 +97,31 @@ def check_web(port):
         raise RuntimeError(f"首页缺少必要资源引用 {sorted(required)}")
 
 
-def verify(directory, test_storage):
-    """在专属目录初始化数据库，验证迁移、服务与断库恢复。结束前停止本次实例。"""
+def check_packages(env, postgres, directory, connection, race):
+    """每个含实库用例的包各用一个私有数据库。只有存储包需要从完全空白的数据库验证升级。"""
+    folders = sorted({p.parent for p in ROOT.glob("internal/*/*_test.go")
+                      if re.search(r"SP_TEST_(?:RECOVERY_)?DATABASE_URL", p.read_text())})
+    if ROOT / "internal/storage" not in folders:
+        raise RuntimeError("未找到迁移测试，不能把跳过实库检查记为通过")
+    for folder in folders:
+        name = folder.name + "_test"
+        postgres("createdb", "-h", directory, "-p", "5432", "-U", "smoke", name)
+        dsn = connection + " dbname=" + name
+        if folder.name != "storage":
+            subprocess.run([PLATFORM, "migrate"], cwd=ROOT, env=dict(env, SP_DATABASE_URL=dsn),
+                           timeout=30, check=True)
+        package_env = dict(env, GOPROXY="off", GOTOOLCHAIN="local")
+        key = "SP_TEST_RECOVERY_DATABASE_URL" if folder.name == "recovery" else "SP_TEST_DATABASE_URL"
+        package_env[key] = dsn
+        command = ["go", "test", "-count=1"]
+        if race:
+            command.append("-race")
+        subprocess.run([*command, "./internal/" + folder.name],
+                       cwd=ROOT, check=True, env=package_env, timeout=150)
+
+
+def verify(directory, test_storage, business=False, browser=False, recovery=False, capacity=False, race=False, contract=None):
+    """在专属目录验证迁移、服务及恢复。传入校验器时同时核对实际接口，结束前停止本次实例。"""
     bindir = os.environ.get("PG_BINDIR")
     # 不继承调用方的连接参数和服务配置。数据库进程始终从私有目录启动。
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PG", "SP_"))}
@@ -113,8 +136,9 @@ def verify(directory, test_storage):
         binary = shutil.which(command, path=bindir)
         if not binary:
             raise RuntimeError(f"未找到 {command}，请将 PG_BINDIR 设为 PostgreSQL 的 bin 目录")
+        # 多个专用库共用一次最终检查点，留足正常写盘时间。子进程外层限时必须大于 pg_ctl 的等待时间。
         subprocess.run([*prefix, Path(binary).absolute(), *args], cwd=directory, env=env, check=True,
-                       stdout=subprocess.DEVNULL, timeout=30)
+                       stdout=subprocess.DEVNULL, timeout=75 if command == "pg_ctl" else 60)
 
     def start():
         """禁止数据库监听 TCP，等私有套接字就绪后再继续。"""
@@ -123,7 +147,7 @@ def verify(directory, test_storage):
 
     def stop():
         """等待本实例断开会话并停机，避免在清理时删除在用的数据文件。"""
-        postgres("pg_ctl", "-D", "data", "-w", "-t", "15", "-m", "fast", "stop")
+        postgres("pg_ctl", "-D", "data", "-w", "-t", "60", "-m", "fast", "stop")
 
     postgres("initdb", "-D", "data", "-U", "smoke", "--locale=C", "--encoding=UTF8",
              "--auth-local=trust", "--auth-host=reject", "--no-sync")
@@ -132,12 +156,7 @@ def verify(directory, test_storage):
     try:
         start()
         if test_storage:
-            # 存储测试会修改表结构，使用全新数据库，与命令行检查隔离。
-            postgres("createdb", "-h", directory, "-p", "5432", "-U", "smoke", "storage_test")
-            storage_env = dict(env, SP_TEST_DATABASE_URL=connection + " dbname=storage_test",
-                               GOPROXY="off", GOTOOLCHAIN="local")
-            subprocess.run(["go", "test", "-count=1", "./internal/storage"], cwd=ROOT,
-                           check=True, env=storage_env)
+            check_packages(env, postgres, directory, connection, race)
 
         for command in (("check",), SERVE_ARGS):
             result = subprocess.run([PLATFORM, *command], cwd=ROOT, env=platform_env,
@@ -153,6 +172,15 @@ def verify(directory, test_storage):
             check_web(port)
             for path in ("/integration/v1/events", "/api/v1/actions"):
                 request(port, path, 404, method="POST")
+            if business or browser or recovery or capacity or contract is not None:
+                from acceptance import verify_business
+                drill = None
+                if recovery:
+                    from recovery import Drill
+                    drill = Drill(platform_env, postgres, directory, connection, serve)
+                verify_business(platform_env, port, serve, browser, drill, capacity, contract)
+                if contract is not None:
+                    contract.finish()
             stop()
             request(port, "/readyz", 503, "unavailable")
             request(port, "/livez", status="ok")
@@ -165,15 +193,31 @@ def verify(directory, test_storage):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--test-storage", action="store_true", help="另建空库执行 Go 存储测试")
+    parser.add_argument("--test-storage", action="store_true", help="为各 Go 包分别建库执行实库测试")
+    parser.add_argument("--business", action="store_true", help="另用本机测试证书、账号和样例验证业务接口")
+    parser.add_argument("--contract", action="store_true", help="执行业务检查，并按 OpenAPI 3.1 核对示例及实际往返数据")
+    parser.add_argument("--browser", action="store_true", help="执行上述业务检查和 Playwright 页面回归")
+    parser.add_argument("--recovery", action="store_true", help="使用本次临时库的逻辑备份验证隔离恢复与换主")
+    parser.add_argument("--capacity", action="store_true", help="在本机合成样例上重复测量接收、查询和图表")
+    parser.add_argument("--race", action="store_true", help="运行实库测试时同时启用 Go 竞态检测")
     args = parser.parse_args()
+    if args.race and not args.test_storage:
+        parser.error("--race 需与 --test-storage 一起使用")
+    contract = None
+    if args.contract:
+        # 默认验收和试用包不加载额外的校验库。主动选择时缺少依赖须在准备测试库之前明确失败。
+        try:
+            from contract import Contract
+        except ImportError as exc:
+            parser.error(f"无法加载接口校验器，请按 docs/DEVELOPMENT.md 准备测试依赖，{exc}")
+        contract = Contract()
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     work = Path(tempfile.mkdtemp(prefix="sp-smoke-", dir="/tmp"))
     try:
-        verify(work, args.test_storage)
+        verify(work, args.test_storage, args.business, args.browser, args.recovery, args.capacity, args.race, contract)
     finally:
         # 如果连停机都失败，不删除仍可能被数据库使用的目录。
-        if (work / "data/postmaster.pid").exists():
+        if any((work / folder / "postmaster.pid").exists() for folder in ("data", "second")):
             raise RuntimeError(f"未能确认临时数据库已停止，请检查 {work} 并在停机后清理")
         shutil.rmtree(work)
     print("通过本地迁移、离线资源、断库恢复和正常退出检查")

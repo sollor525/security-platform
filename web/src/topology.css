@@ -1,0 +1,473 @@
+.topology .filters, .topology .time-range, .topology .view-switch, .topology .graph-bar,
+.topology .pagination, .topology .zoom-bar, .topology .legend, .topology .legend span,
+.topology .entity-name, .topology .endpoints {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.topology .filters, .topology .time-range {
+    flex-wrap: wrap;
+    margin-bottom: 18px;
+}
+
+.topology .filters .field {
+    width: clamp(240px, 21vw, 340px);
+}
+
+.topology .filters select {
+    max-width: 180px;
+}
+
+.topology .view-switch {
+    gap: 0;
+    margin-left: auto;
+}
+
+.topology .view-switch button:first-child {
+    border-radius: 7px 0 0 7px;
+}
+
+.topology .view-switch button:last-child {
+    border-radius: 0 7px 7px 0;
+    margin-left: -1px;
+}
+
+.topology .view-switch [aria-pressed="true"], .topology .security-switch[aria-pressed="true"] {
+    background: var(--soft);
+    border-color: #81a6ec;
+    color: var(--blue);
+    z-index: 1;
+}
+
+.topology .time-range {
+    align-items: end;
+    padding: 16px;
+}
+
+.topology .time-range label {
+    display: grid;
+    gap: 4px;
+    font-size: 14px;
+    min-width: 0;
+}
+
+.topology .time-range p {
+    width: 100%;
+    margin: 0;
+}
+
+.topology .comparison {
+    padding: 13px 16px;
+}
+
+.topology .comparison, .topology .search-note {
+    margin-bottom: 14px;
+}
+
+.topology summary {
+    cursor: pointer;
+    font-weight: 600;
+}
+
+.topology .change-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 7px 20px;
+    max-height: 116px;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    font-size: 14px;
+}
+
+.topology .change-list span {
+    margin-top: 6px;
+}
+
+.topology .topology-work {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(295px, 25vw, 370px);
+    align-items: start;
+    gap: 16px;
+}
+
+.topology .graph-panel {
+    overflow: hidden;
+}
+
+.topology .graph-bar, .topology .pagination {
+    justify-content: space-between;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--line);
+    flex-wrap: wrap;
+    font-size: 14px;
+}
+
+.topology .pagination {
+    padding: 6px 16px;
+    color: var(--muted);
+}
+
+.topology .layout-tools {
+    gap: 8px;
+}
+
+.topology .layout-tools button, .topology .layout-tools select, .topology .security-switch {
+    padding: 5px 9px;
+}
+
+.topology .security-info {
+    padding: 8px 16px;
+    font-size: 13px;
+    color: var(--muted);
+    border-bottom: 1px solid var(--line);
+}
+
+.topology .security-detail {
+    min-width: 220px;
+    max-width: 345px;
+    white-space: normal;
+}
+
+.topology .graph-wrap {
+    position: relative;
+    background-color: #fbfcff;
+    background-image: radial-gradient(#ced9ea 0.8px, transparent 1px);
+    background-size: 20px 20px;
+}
+
+.topology .graph {
+    display: block;
+    width: 100%;
+    height: clamp(430px, 56vh, 650px);
+    touch-action: none;
+    user-select: none;
+    cursor: grab;
+}
+
+.topology .graph:active {
+    cursor: grabbing;
+}
+
+.topology .graph-node, .topology .graph-edge {
+    cursor: pointer;
+    outline: none;
+}
+
+.topology .graph-node > rect {
+    fill: white;
+    stroke: #b9c9dc;
+    stroke-width: 1.4;
+}
+
+.topology .graph-node.stale > rect {
+    stroke-dasharray: 5 3;
+}
+
+.topology .graph-node.active > rect {
+    fill: #eaf2ff;
+    stroke: #2563eb;
+    stroke-width: 2;
+}
+
+.topology .graph-node:hover > rect, .topology .graph-node:focus-visible > rect {
+    stroke: var(--blue);
+    stroke-width: 2.6;
+}
+
+.topology .graph-node svg {
+    color: var(--blue);
+}
+
+.topology .node-label {
+    fill: var(--ink);
+    font: 600 13px system-ui, "Microsoft YaHei", sans-serif;
+}
+
+.topology .node-state {
+    fill: var(--muted);
+    font-size: 12px;
+}
+
+.topology .compact .node-label {
+    font-size: 20px;
+}
+
+.topology .compact .node-state, .topology .compact .graph-edge text {
+    font-size: 17px;
+}
+
+/* 安全标记沿用原节点的宽高，三行文字分别显示名称和状态、关联数、覆盖数。 */
+.topology .security-mark {
+    fill: var(--muted);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+
+.topology .security-mark .node-label {
+    font-size: 13px;
+}
+
+.topology .security-counts {
+    fill: var(--ink);
+    font-weight: 500;
+}
+
+.topology .graph-node circle {
+    fill: var(--amber);
+}
+
+.topology .graph-node.fault circle {
+    fill: var(--danger);
+}
+
+.topology .graph-node.ok circle {
+    fill: var(--success);
+}
+
+.topology .observed {
+    --trace: #536d8b;
+    --dash: 7 4;
+}
+
+.topology .confirmed {
+    --trace: #2563eb;
+    --dash: none;
+}
+
+.topology .manual {
+    --trace: #147366;
+    --dash: none;
+}
+
+.topology .inferred {
+    --trace: #9a6208;
+    --dash: 2 5;
+}
+
+.topology .conflict {
+    --trace: #c53126;
+    --dash: 8 3 2 3;
+}
+
+.topology .stale {
+    --trace: #727b89;
+    --dash: 9 5;
+}
+
+.topology .graph-edge path {
+    fill: none;
+}
+
+.topology .graph-edge .hit {
+    stroke: transparent;
+    stroke-width: 16;
+}
+
+.topology .graph-edge .stroke {
+    stroke: var(--trace);
+    stroke-dasharray: var(--dash);
+    stroke-width: 1.9;
+}
+
+.topology .graph-edge text {
+    font-size: 12px;
+    font-weight: 600;
+    paint-order: stroke;
+    stroke: #fbfcff;
+    stroke-width: 5px;
+    stroke-linejoin: round;
+    fill: var(--trace);
+}
+
+.topology .graph-edge.active .stroke, .topology .graph-edge:hover .stroke, .topology .graph-edge:focus-visible .stroke {
+    stroke: #113f9c;
+    stroke-width: 3.8;
+}
+
+.topology .graph-edge.active text, .topology .graph-edge:hover text, .topology .graph-edge:focus-visible text {
+    fill: #113f9c;
+    stroke: #dbeaff;
+    stroke-width: 8;
+}
+
+.topology .zoom-bar {
+    position: absolute;
+    right: 14px;
+    bottom: 13px;
+    gap: 3px;
+    padding: 2px;
+    border: 1px solid var(--line);
+    background: white;
+    border-radius: 7px;
+    font-size: 13px;
+}
+
+.topology .zoom-bar span {
+    width: 42px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+}
+
+.topology .legend {
+    border-top: 1px solid var(--line);
+    padding: 14px 16px;
+    flex-wrap: wrap;
+    gap: 8px 17px;
+    font-size: 13px;
+    color: var(--muted);
+}
+
+.topology .legend span {
+    gap: 6px;
+}
+
+.topology .legend span::before {
+    content: "";
+    width: 21px;
+    border-top: 2px solid var(--trace);
+}
+
+.topology .legend .observed::before, .topology .legend .stale::before, .topology .legend .conflict::before {
+    border-top-style: dashed;
+}
+
+.topology .legend .inferred::before {
+    border-top-style: dotted;
+}
+
+.topology .inspector {
+    padding: 16px 18px;
+    overflow-wrap: anywhere;
+    font-size: 14px;
+}
+
+.topology .inspector .split-title {
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--line);
+}
+
+.topology .entity-name, .topology .endpoints {
+    margin: 16px 0;
+}
+
+.topology .entity-name strong {
+    font-size: 16px;
+}
+
+.topology .entity-name svg, .topology .endpoints svg {
+    color: var(--blue);
+    flex: none;
+    width: 21px;
+}
+
+.topology .entity-name .state {
+    margin-left: auto;
+}
+
+.topology .inspector .details {
+    gap: 9px 13px;
+    margin-bottom: 17px;
+}
+
+.topology .inspector h3 {
+    font-size: 15px;
+    padding-top: 15px;
+    margin: 16px 0 6px;
+    border-top: 1px solid var(--line);
+}
+
+.topology .connection {
+    justify-content: space-between;
+    width: 100%;
+    border: 0;
+    padding: 7px 0;
+    font-size: 13px;
+    text-align: left;
+}
+
+.topology .connection span:first-child {
+    color: var(--muted);
+}
+
+.topology .connection span:last-child {
+    margin-left: auto;
+    text-align: right;
+}
+
+.topology .impact-result .caption, .topology .impact-result small {
+    color: var(--muted);
+    font-size: 13px;
+}
+
+.topology .impact-row {
+    margin-top: 10px;
+}
+
+.topology .table-box {
+    max-height: 65vh;
+}
+
+.topology .table-box table {
+    min-width: 520px;
+}
+
+.topology .table-box .link, .topology .inspector .link {
+    padding: 0;
+    text-align: left;
+    overflow-wrap: anywhere;
+}
+
+.topology .jump {
+    display: none;
+}
+
+@media (max-width: 1120px) {
+    .topology .topology-work {
+        grid-template-columns: minmax(0, 1fr);
+    }
+    .topology .jump {
+        display: inline-flex;
+        margin: 6px 14px;
+    }
+    .topology .filters .field {
+        flex: 1 0 230px;
+    }
+}
+
+@media (max-width: 720px) {
+    .topology .filters {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+        font-size: 14px;
+    }
+    .topology .filters .field {
+        width: 100%;
+        grid-column: 1 / -1;
+    }
+    .topology .filters select {
+        width: 100%;
+        max-width: none;
+    }
+    .topology .view-switch {
+        width: 100%;
+    }
+    .topology .view-switch button {
+        flex: 1 0 auto;
+        padding: 7px 4px;
+        gap: 4px;
+    }
+    .topology .view-switch button svg {
+        width: 15px;
+    }
+    .topology .graph-bar, .topology .legend {
+        padding: 10px 12px;
+    }
+    .topology .graph {
+        height: 335px;
+    }
+    .topology .time-range label, .topology .time-range button {
+        width: 100%;
+    }
+}

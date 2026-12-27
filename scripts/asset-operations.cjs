@@ -1,0 +1,95 @@
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+
+// 从东区资产列表进入，核对按稳定编号定位的事件、线索、覆盖与缺口，结束后留在东区交换机详情。
+module.exports = async function checkAssetOperations(page, button, snapshot) {
+    const details = page.locator('.asset-details')
+    const panel = page.getByRole('region', { name: '对象运营记录' })
+    const domain = page.getByLabel('观察域', { exact: true })
+    await domain.selectOption('')
+    await panel.getByText('选择资产所在的单一观察域后可查事件与风险。').waitFor()
+    assert.equal(await button(page, '事件与风险').count(), 0)
+    await domain.selectOption('east-prod')
+    await page.getByLabel('搜索资产', { exact: true }).fill('host-17')
+    await details.getByText('host-17', { exact: true }).waitFor()
+    await button(page, '事件与风险').press('Enter')
+    await button(page, '事件 1').waitFor()
+    await button(page, '告警 3').click()
+    await panel.getByText('线索 · 时间未知', { exact: true }).waitFor()
+    await button(page, '风险 10').click()
+    await panel.getByText('来源判断有分歧，需复核', { exact: true }).waitFor()
+    await panel.getByText('受影响 · 防护效果未知', { exact: true }).waitFor()
+
+    // 选择部分覆盖的实例，运营页须重新定位到同一公告判断，再由原对象号返回台账。
+    await panel.getByRole('button', { name: /worker-03.*部分覆盖/ }).click()
+    await page.locator('.op-detail').getByText('risk-03', { exact: true }).waitFor()
+    await button(page, 'host-17').click()
+    await details.getByText('host-17', { exact: true }).waitFor()
+    await button(page, '查看拓扑').click()
+    await page.locator('.graph-node[data-node="host-17"][aria-pressed="true"]').waitFor()
+    const requests = []
+    // 只计运营请求。图、同内容列表和详情应共用一个单域结果，导出不得带走标记。
+    const count = request => {
+        const url = new URL(request.url())
+        if (url.pathname === '/api/v1/operations') requests.push(url.searchParams.get('domain'))
+    }
+    page.on('request', count)
+    const toggle = button(page, '安全标记')
+    const host = page.locator('.graph-node[data-node="host-17"]')
+    assert.equal(await toggle.getAttribute('aria-pressed'), 'false')
+    await toggle.press('Enter')
+    await host.locator('.security-mark').waitFor()
+    await page.locator('.security-info').filter({ hasText: '运营资料截至' }).waitFor()
+    const summary = await host.getAttribute('aria-label')
+    assert.match(summary, /事件 1 件，告警和线索 3 条，受影响 5 个运行实例，完整覆盖 2，部分覆盖 1，未覆盖 1，效果未知 1，来源有分歧/)
+    assert.match(await page.locator('.graph-node[data-node="orders"]').getAttribute('aria-label'), /事件 1 件，告警和线索 3 条，风险与防护未知/)
+    assert.match(await page.locator('.graph-node[data-node="switch-a"]').getAttribute('aria-label'), /风险与防护未知/)
+    // 比较 SVG 自身坐标，不受当前缩放影响。三行说明不能越过节点边界或盖住名称。
+    assert(await page.locator('.security-mark').evaluateAll(marks => marks.every(mark => {
+        const box = mark.getBBox()
+        const name = mark.querySelector('.node-label').getBBox()
+        const indicator = mark.querySelector('circle').getBBox()
+        return box.x >= -84 && box.y >= -29 && box.x + box.width <= 84 && box.y + box.height <= 29
+            && name.x + name.width < indicator.x
+    })), '安全标记溢出节点或遮挡名称')
+    await snapshot(page, 'topology-security')
+    await button(page, '列表').click()
+    const text = await page.locator('tr[data-node="host-17"] .security-detail').innerText()
+    assert(summary.endsWith(text), '图和列表的安全标记不一致')
+    await button(page, '拓扑图').click()
+    const downloading = page.waitForEvent('download')
+    await button(page, '导出拓扑').click()
+    const file = fs.readFileSync(await (await downloading).path(), 'utf8')
+    assert.doesNotMatch(file, /asset_coverage|risk-01|来源有分歧|完整覆盖/)
+    await button(page, '事件与风险').click()
+    await button(page, '风险 10').click()
+    await panel.getByText('受影响 · 部分覆盖', { exact: true }).waitFor()
+
+    // 键盘切换节点必须先收起旧记录，别的设备没有判断时不能显示主机结论。
+    await page.locator('.graph-node[data-node="switch-a"]').press('Enter')
+    assert.equal(await button(page, '事件与风险').getAttribute('aria-expanded'), 'false')
+    await button(page, '事件与风险').click()
+    await panel.getByText('暂无本资产的风险判断，防护效果未知。').waitFor()
+    assert.equal(await panel.getByText('受影响 · 部分覆盖', { exact: true }).count(), 0)
+
+    // 对比资料只能用原时点的依据，不展示刚才查到的当前运营记录。
+    await button(page, '历史对比').click()
+    await page.getByLabel('对比基准').fill('2025-01-01T00:00')
+    await button(page, '查询历史').click()
+    await panel.getByText('回到当前拓扑后可查事件与风险。').waitFor()
+    assert.equal(await button(page, '事件与风险').count(), 0)
+    assert.equal(await page.locator('.security-mark').count(), 0)
+    assert.equal(await toggle.count(), 0)
+    await button(page, '回到当前').click()
+    await button(page, '事件与风险').waitFor()
+    assert.equal(await toggle.getAttribute('aria-pressed'), 'false')
+    await domain.selectOption('')
+    await panel.getByText('选择资产所在的单一观察域后可查事件与风险。').waitFor()
+    assert.equal(await toggle.count(), 0)
+    await domain.selectOption('east-prod')
+    await toggle.waitFor()
+    page.off('request', count)
+    assert.deepEqual(requests, ['east-prod'], '安全标记与节点详情重复请求了运营资料')
+    await button(page, '资产详情').click()
+    await details.getByText('switch-a', { exact: true }).waitFor()
+}

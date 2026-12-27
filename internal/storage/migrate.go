@@ -4,22 +4,52 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	_ "embed"
+	"embed"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// 企业归属表随程序分发，部署时不读取外部脚本。
+// 部署时只读取编译进程序的迁移脚本，历史文件不得改名、删减或覆盖。
 //
-//go:embed migrations/001_enterprises.sql
-var enterprisesSQL string
+//go:embed migrations/*.sql
+var scripts embed.FS
 
-// 脚本位置从一开始计为版本号。发布后只在末尾追加，不得重排或修改历史脚本。
-var migrations = []string{enterprisesSQL}
+// migration 保存一个编译进程序的迁移版本；进程启动后只读，就绪检查无需重复计算脚本摘要。
+type migration struct {
+	sql      string            // 原始 SQL，保留文件中的注释与换行。
+	checksum [sha256.Size]byte // 按原始文件字节计算的摘要，与数据库记录逐版核对。
+}
+
+// 版本从 1 开始，按文件名前三位排序。编译产物缺少中间版本是程序错误，必须在接触数据库前停止。
+var migrations = loadScripts()
+
+// loadScripts 启动时核对内置清单。无法读取文件、编号不连续或内容为空时立即中止。
+func loadScripts() []migration {
+	files, err := scripts.ReadDir("migrations")
+	if err != nil {
+		panic(err)
+	}
+	out := make([]migration, len(files))
+	for i, file := range files {
+		if !strings.HasPrefix(file.Name(), fmt.Sprintf("%03d_", i+1)) {
+			panic("迁移脚本编号不连续：" + file.Name())
+		}
+		data, err := scripts.ReadFile("migrations/" + file.Name())
+		if err != nil {
+			panic(err)
+		}
+		if len(bytes.TrimSpace(data)) == 0 {
+			panic("迁移脚本为空：" + file.Name())
+		}
+		out[i] = migration{sql: string(data), checksum: sha256.Sum256(data)}
+	}
+	return out
+}
 
 // 版本号、脚本原文的 SHA-256 摘要、应用时间和业务表在同一事务提交。
 const prepareHistory = `
@@ -30,9 +60,8 @@ const prepareHistory = `
         applied_at timestamptz NOT NULL DEFAULT now()
     )`
 
-// 多读一个版本即可发现较新的库。检查基础列是否可读时不读取企业记录。
+// 多读一个版本即可发现较新的库。
 const readHistory = `SELECT version, checksum, applied_at FROM security_platform.schema_migrations ORDER BY version LIMIT $1`
-const checkEnterpriseTable = `SELECT enterprise_id, created_at FROM security_platform.enterprises LIMIT 0`
 
 // appliedVersion 校验连续的已提交版本和脚本原文，返回已应用的数量。接管并关闭查询结果，异常时阻止后续迁移或服务启动。
 func appliedVersion(rows pgx.Rows, err error) (int, error) {
@@ -54,8 +83,7 @@ func appliedVersion(rows pgx.Rows, err error) (int, error) {
 		if version != count+1 {
 			return 0, fmt.Errorf("数据库迁移记录不连续，期望版本 %d，实际版本 %d", count+1, version)
 		}
-		expected := sha256.Sum256([]byte(migrations[count]))
-		if !bytes.Equal(checksum, expected[:]) {
+		if !bytes.Equal(checksum, migrations[count].checksum[:]) {
 			return 0, fmt.Errorf("数据库版本 %d 的迁移脚本摘要不匹配", version)
 		}
 		count++
@@ -66,7 +94,7 @@ func appliedVersion(rows pgx.Rows, err error) (int, error) {
 	return count, nil
 }
 
-// Check 只读核对数据库版本和基本表的可读性，最多等待三秒。空库、待迁移或版本不兼容时返回错误，不自动修改数据。
+// Check 只读核对数据库版本、表和视图清单及企业基础列，最多等待三秒。待迁移或结构缺失时返回错误，不自动修复。
 func Check(ctx context.Context, pool *pgxpool.Pool) error {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -77,10 +105,7 @@ func Check(ctx context.Context, pool *pgxpool.Pool) error {
 	if version != len(migrations) {
 		return fmt.Errorf("数据库版本 %d，需先迁移至版本 %d", version, len(migrations))
 	}
-	if _, err := pool.Exec(ctx, checkEnterpriseTable); err != nil {
-		return &databaseError{"检查企业表", err}
-	}
-	return nil
+	return checkStructure(ctx, pool)
 }
 
 // Migrate 在单个短事务内依次应用缺少的脚本，重复执行不改历史数据。事务最长三十秒，出错时回滚，提交结果不明时须重查版本。
@@ -101,12 +126,12 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) (err error) {
 		}
 	}()
 
-	// 空库还没有表可锁。用固定名称让同一库的迁移依次执行，提交或回滚后自动释放锁。
-	if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '5s';
-        SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('security_platform.schema_migrations', 0))`); err != nil {
+	// 同库迁移在事务锁上排队，共用本次调用的总时限。空库还没有表可锁，固定名称也能保证互斥。
+	if _, err := tx.Exec(ctx, `SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('security_platform.schema_migrations', 0))`); err != nil {
 		return &databaseError{"申请数据库迁移锁", err}
 	}
-	if _, err := tx.Exec(ctx, prepareHistory); err != nil {
+	// 取得处理次序后再限制普通表锁的等待，防止大批迁移被仍在运行的业务阻塞。
+	if _, err := tx.Exec(ctx, "SET LOCAL lock_timeout = '5s';"+prepareHistory); err != nil {
 		return &databaseError{"初始化迁移记录", err}
 	}
 	count, err := appliedVersion(tx.Query(ctx, readHistory, len(migrations)+1))
@@ -115,16 +140,15 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) (err error) {
 	}
 	for i := count; i < len(migrations); i++ {
 		script := migrations[i]
-		if _, err := tx.Exec(ctx, script); err != nil {
+		if _, err := tx.Exec(ctx, script.sql); err != nil {
 			return &databaseError{fmt.Sprintf("执行版本 %d 迁移脚本", i+1), err}
 		}
-		checksum := sha256.Sum256([]byte(script))
-		if _, err := tx.Exec(ctx, `INSERT INTO security_platform.schema_migrations(version, checksum) VALUES ($1, $2)`, i+1, checksum[:]); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO security_platform.schema_migrations(version, checksum) VALUES ($1, $2)`, i+1, script.checksum[:]); err != nil {
 			return &databaseError{fmt.Sprintf("写入版本 %d 迁移记录", i+1), err}
 		}
 	}
-	if _, err := tx.Exec(ctx, checkEnterpriseTable); err != nil {
-		return &databaseError{"检查企业表", err}
+	if err := checkStructure(ctx, tx); err != nil {
+		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return &databaseError{"提交数据库迁移事务", err}

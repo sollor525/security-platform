@@ -1,62 +1,90 @@
 # 本地开发与验证
 
-目前可以在 Linux 上构建中心服务、离线状态页和区域采集器。中心服务只开放本机诊断。采集器只读取标准输入，不连接设备。需要验证身份、产品接入或业务页面时，先看[任务进度](TASKS.md)。
+本机开发版在 Linux 上运行。只导入合成台账和运营资料，即可登录并查看资产、拓扑、事件、风险和工单。产品接入、区域采集和离线助手可以分别启用。管理入口与机器入口仅监听数字回环地址，未接入真实设备、外部通知服务或模型。已验证范围和限制见[本机验收记录](VALIDATION.md)。
 
 ## 构建
 
-本次验证使用 Go 1.25.0、Node.js 24.18.0、npm 11.16.0、PostgreSQL 16.16 和 Python 3.8.10。前端版本由 `web/package-lock.json` 固定，服务依赖由 `go.mod` 和 `go.sum` 固定。以下命令均从仓库根目录执行。
+本次使用 Go 1.25.0、Node.js 24.18.0、npm 11.16.0、PostgreSQL 16.16、Python 3.8.10 和 OpenSSL 1.1.1f。Go 依赖由 `go.mod` 与 `go.sum` 固定，页面依赖由 `web/package-lock.json` 固定。以下命令从仓库根目录执行。首次准备前端依赖时运行 `npm --prefix web ci`，已有匹配的 `web/node_modules` 时直接复用。
 
 ```sh
-go build -o build/platform ./cmd/platform
-go build -o build/collector ./cmd/collector
-npm --prefix web ci
+export GOCACHE="$PWD/build/go-cache"
+go mod verify
+CGO_ENABLED=0 go build -trimpath -buildvcs=false -o build/platform ./cmd/platform
+CGO_ENABLED=0 go build -trimpath -buildvcs=false -o build/collector ./cmd/collector
+CGO_ENABLED=0 go build -trimpath -buildvcs=false -o build/rehearsal ./cmd/rehearsal
 npm --prefix web run build
 ```
 
-初次构建要准备依赖。缓存完整后，Go 可设置 `GOPROXY=off`，npm 可使用 `ci --offline`。依赖与锁文件一致时，日常前端重建只需运行最后一条命令。复用 `build/` 和 `web/dist/`，不要为每次测试复制构建目录。
+本地依赖齐全后可用 `GOTOOLCHAIN=local GOPROXY=off` 限制 Go 只使用已安装的工具链和模块，必要时用 `npm --prefix web ci --offline` 从本机缓存重新安装。上述三个程序用纯 Go 构建，去除本机源码路径。竞态测试需要 C 工具链，保留默认环境。页面构建先做 TypeScript 类型检查，再生成离线资源。日常重试复用 `build/`、`web/dist/` 和既有缓存，不要为每次测试另建一整套输出。
 
-| 交付物 | 运行边界 |
+| 路径 | 职责和运行条件 |
 | --- | --- |
-| `build/platform` | 中心进程，内含迁移脚本。可单独执行数据库迁移或检查。管理入口用 Go 标准库提供本机 HTTP 服务，仅需 PostgreSQL 和构建后的页面 |
-| `web/dist/` | 独立构建的 Vue 3、TypeScript 和 Vite 页面。与中心服务一起分发，运行时无需 Node.js、外部字体或公网脚本 |
-| `build/collector` | 可单独分发。当前只提供离线速率计算，不需要数据库和中心服务 |
+| `cmd/platform` → `build/platform` | 中心程序。迁移、配置和导入为一次性命令。`serve` 管理页面，`integration` 独立受理机器请求，`worker` 核验入库任务和本地通知。各进程独立使用 PostgreSQL 连接池，每池最多 8 个连接 |
+| `web/src` → `web/dist` | Vue 工作台。启动时中心只读取首页、`assets/console.js` 和 `assets/console.css`。修改页面后重新构建并重启管理入口。运行时无需 Node.js、线上脚本或第三方字体 |
+| `cmd/collector` → `build/collector` | 校验采样、计算速率与队列管理均可离线运行。只有显式执行 `deliver` 才向本机中心提交队首一批。无需数据库，不联系设备 |
+| `cmd/rehearsal` → `build/rehearsal` | [离线审批演练](REHEARSAL.md)。只读入合成场景并输出结果，不会给产品下发动作 |
+| `internal/`、`examples/`、`scripts/` | 各业务包和同目录 Go 测试、合成样本、隔离运行和浏览器验证脚本。数据库变更放在 `internal/storage/migrations/`，发布过的脚本只能顺序追加 |
 
-后台核验按[概要设计](handbook/ARCHITECTURE.md)归入中心程序，后续由独立角色领取已提交的持久任务。当前没有任务处理进程，也没有产品接入、设备采集或控制路由。注册接入通道前须先实现身份与权限检查。
+## 本机运行
+
+1. 在专用空库设置 `SP_DATABASE_URL`，例如 `export SP_DATABASE_URL='host=/var/run/postgresql dbname=security_platform'`。示例使用本机套接字和当前系统用户。按实际授权调整，不要把口令写入命令参数或日志。运行 `build/platform migrate`，再执行 `build/platform check`。
+2. 按[登记企业与本地账号](LOCAL_ADMIN.md#登记企业与本地账号)中的命令从终端输入各自的口令。数据库没有预置账号或口令。合成配置将产品与采集器保留在停用状态。
+3. 首次运行下列命令。样例含首版资料，在同一个库重跑前先核对当前版本。
+
+```sh
+build/platform import inventory examples/inventory.json
+build/platform import operations examples/operations.json
+build/platform serve
+```
+
+4. 打开[本机工作台](http://127.0.0.1:8080/)，点“登录工作台”。输入企业号 `11111111-1111-4111-8111-111111111111`，账号 `reviewer` 和之前设置的口令。选择 `east-prod`，从“运营总览”查看订单业务，或在资产中心搜索 `host-17`，查看事件、风险和依赖。在“安全事件”选择“风险覆盖”，样例完整覆盖为 2/5。
+5. 在同一数据库配置下另开终端运行 `build/platform worker -once`，核验一批已受理记录和到期的本地通知。不加 `-once` 持续处理。按需启用[合成产品来源](LOCAL_CONNECTORS.md)、[区域采样与断线补交](LOCAL_ADMIN.md#导入区域采样)、[知识与离线助手](LOCAL_ANALYSIS.md#使用离线助手)或[生成和复核报告](LOCAL_REPORTS.md)。需要退出时对各前台进程按 Ctrl+C。
+
+`migrate` 需要建模式和表权限。首次迁移会在 `security_platform` 模式创建结构，升级按已提交的版本和摘要继续，失败回滚。运行账号应能读取 `pg_catalog.pg_control_system()` 返回的集群标识，访问相应表、视图与序列，并写入必要审计。`check` 核对版本连续性、内置摘要、表和视图的类型与持久性、企业基础列及当前处理权，不能代替各业务角色的实际读写验证。还原副本见[隔离恢复](RECOVERY.md)。
+
+多个 `migrate` 同时启动时，先按数据库排队。排队和执行共用 30 秒总时限，调用方的更早截止仍生效。拿到迁移锁后，每次等待表锁最多 5 秒。超时后核对数据库的迁移记录和占锁业务，确认前次结果再重试。
+
+`serve -web 目录` 可更换静态资源目录。`-listen 127.0.0.1:0` 让系统选择空闲端口，地址见启动日志。`GET /livez` 正常返回 200，表示进程可响应。`GET /readyz` 还要求数据库结构和处理权可用，失败返回 503。断库时仍可打开本机状态页。更换处理权后，原进程必须退出并按授权重新启动。
 
 ## 隔离验证
 
 ```sh
-go mod verify
+go mod tidy -diff
 go vet ./...
 go test -race -count=1 ./...
-python3 scripts/smoke.py --test-storage
+python3 -B scripts/test_package.py -v
 build/collector rate < cmd/collector/testdata/rate.json
+build/collector check examples/regional/plan.json < examples/regional/batch.json
+build/rehearsal < examples/rehearsal.json
+build/rehearsal -simulate < examples/rehearsal.json
+python3 -B scripts/smoke.py --test-storage --race --business --recovery
 ```
 
-普通 Go 测试在没有 `SP_TEST_DATABASE_URL` 时跳过实库测试。最后两条分别验证本地服务和离线计算。执行脚本前将 PostgreSQL 的 `bin` 目录加入 `PATH`，或通过 `PG_BINDIR` 指定该目录。以普通用户运行即可。使用 root 时，脚本通过 `runuser` 让 `nobody` 运行数据库，须确保该用户可执行上述工具。
+普通 Go 测试会跳过未指定专库的集成用例。请用 `smoke.py` 准备隔离实例，勿将 `SP_TEST_DATABASE_URL` 或 `SP_TEST_RECOVERY_DATABASE_URL` 指向已有库。将 PostgreSQL 的 `bin` 目录加入 `PATH` 或设置 `PG_BINDIR`。普通用户直接运行，root 运行时由 `runuser` 让 `nobody` 启动数据库，需保证该用户可读取相关依赖并执行数据库工具。脚本只连接 `/tmp` 下私有目录内的套接字，不继承外部数据库连接配置。结束时回收进程、数据、临时证书和备份，未确认停库时会保留路径并报错。
 
-脚本在 `/tmp` 下新建私有目录，数据库只监听该目录中的本地套接字。它忽略外部数据库连接设置，使用一个库测试迁移回滚、并发、重试和不兼容版本，另一个库测试空库拒绝启动、静态资源、接口边界、断库及恢复。退出时停止服务并清理，无法确认停库时会保留目录并报出路径。这里的断库恢复只验证重新连接，完整备份恢复和主备切换仍须单独验收。
+- 不加参数时检查空库拒绝启动、迁移重试、静态资源、入口隔离、断库重连与正常退出。
+- `--test-storage` 为每个带数据库用例的 Go 包新建专用库，`--race` 同时启用竞态检测。`--business` 另验独立建档、机器证书、收件、离线补交、权限和业务流程。
+- `--contract` 在业务检查中按 [OpenAPI 3.1](openapi.json) 校验内嵌示例、成功请求和实际响应。发生预期拒绝时只核对错误响应。每个公开操作必须至少有一次成功调用。校验只解析本地引用，不下载外部定义。使用这一选项时，测试用 Python 环境需提前准备 `openapi-schema-validator==0.6.3`、`jsonschema==4.23.0` 和 `referencing==0.35.1` 及其依赖。用 `python3 -B scripts/smoke.py --contract` 单独复核。默认验收和运行程序不需要这些库。
+- `--browser`、`--capacity`、`--recovery` 均包含业务检查。它们分别增加浏览器回归、容量测量和备份恢复。后两项使用的计时口径见[验收记录](VALIDATION.md)。容量测量更新 `build/measurement.json`，已有非本脚本产物时拒绝覆盖。
 
-## 本机运行
-
-准备专用空库。通过环境变量 `SP_DATABASE_URL` 指定 PostgreSQL 连接参数。下面示例使用本机套接字和当前系统用户名，按实际部署修改。不要把口令写进命令、提交或日志。
+浏览器检查和容量测量使用 Playwright 1.60.0 与匹配的 Chromium。准备机可执行 `npm install --prefix build/browser --no-save playwright@1.60.0` 和 `build/browser/node_modules/.bin/playwright install chromium`。离线主机预先带入匹配的依赖和浏览器，已有可用安装时将 `NODE_PATH` 指向其模块目录即可。只有显式设置 `SP_SCREENSHOTS` 才会保存合成画面。
 
 ```sh
-export SP_DATABASE_URL='host=/var/run/postgresql dbname=security_platform'
-build/platform migrate
-build/platform check
-build/platform serve
+export NODE_PATH="$PWD/build/browser/node_modules"
+export SP_SCREENSHOTS="$PWD/build/screenshots"
+python3 -B scripts/smoke.py --test-storage --race --browser --capacity --recovery
 ```
 
-- `migrate` 在同一事务中写入 `security_platform` 数据库模式下的迁移记录和企业表，不创建默认企业或账号。首次执行需要建模式和表的权限。脚本发布后只能追加，修改既有脚本会导致摘要不符。
-- `check` 和 `serve` 只需访问此模式和读取两张表的权限。它们检查版本连续性、迁移脚本摘要及基础列可读性，不逐项比对所有数据库约束。空库、版本不兼容或连接失败时非零退出。
-- `serve` 在监听前读取 `web/dist/` 中的首页、脚本和样式。其他路径启动时用 `-web` 指定目录。访问 [本机状态页](http://127.0.0.1:8080/)，点击“重新检查”刷新。使用 `-listen 127.0.0.1:0` 可让系统分配空闲端口，实际地址见启动日志。只接受数字回环地址。
-- `GET /livez` 返回 200 表示进程能响应。`GET /readyz` 重新查库，正常返回 200，数据库未就绪返回 503。按 Ctrl+C 或发送 SIGTERM 可停止服务。
+## 离线转移
 
-离线转移前在构建机执行以下第一条命令，将对应产物和校验清单按原目录结构带到目标机，执行第二条核对文件。升级前保留原程序、配套页面和可恢复的数据库备份。校验失败时停止启动。若迁移提交结果未知，先用 `check` 核对，旧版本不兼容时先在隔离环境恢复并复验。
+需要在另一台 Linux 主机上试用时，按[离线试用包](OFFLINE.md)生成并核对压缩包。它包含运行程序、页面、合成资料、操作步骤、版本和许可。目标机另行准备 PostgreSQL。
+
+构建机执行 `python3 -B scripts/trial.py` 可对本次试用包做独立启动验证。脚本先与当前构建逐字节核对，再在新的私有目录解包，检查文件摘要、离线采集、只读演练并使用包内程序和资料执行 `smoke.py --business`。测试需要上述隔离数据库工具、OpenSSL、GNU tar 和 sha256sum。使用 `python3 -B scripts/trial.py --contract` 还会依据包内接口文档检查业务请求和响应。若打包时指定了其他文件名，这里也加相同的 `--archive` 参数。
+
+只转移程序和页面时，在构建机执行第一条命令，保留清单与产物的相对路径。目标机先执行第二条命令，校验失败时不要启动。升级前另存原程序、配套页面和可恢复的数据库备份。回退前核对[版本和权限恢复条件](RECOVERY.md)。
 
 ```sh
-sha256sum build/platform build/collector web/dist/index.html web/dist/assets/console.js web/dist/assets/console.css > build/SHA256SUMS
+sha256sum build/platform build/collector build/rehearsal web/dist/index.html web/dist/assets/console.js web/dist/assets/console.css > build/SHA256SUMS
 sha256sum -c build/SHA256SUMS
 ```
 

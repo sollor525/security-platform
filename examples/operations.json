@@ -1,0 +1,329 @@
+{
+    "enterprise_id": "11111111-1111-4111-8111-111111111111",
+    "domain": "east-prod",
+    "policy": {
+        "revision": 1,
+        "window_seconds": 300,
+        "minimum": 2,
+        "sources": [
+            {
+                "id": "offline-host",
+                "kind": "host",
+                "available": true,
+                "levels": {
+                    "H": "high",
+                    "L": "low"
+                },
+                "detail_base": "https://host.invalid"
+            },
+            {
+                "id": "offline-network",
+                "kind": "network",
+                "available": true,
+                "levels": {
+                    "M": "medium"
+                },
+                "detail_base": "https://network.invalid"
+            }
+        ],
+        "targets": [
+            {
+                "id": "desk",
+                "recipient": "east-user",
+                "mode": "ok",
+                "max_attempts": 2,
+                "retry_seconds": 60
+            },
+            {
+                "id": "backup",
+                "recipient": "reviewer",
+                "mode": "down",
+                "max_attempts": 2,
+                "retry_seconds": 60
+            }
+        ]
+    },
+    "alerts": [
+        {
+            "id": "alert-1",
+            "source": "offline-host",
+            "epoch": "startup-a",
+            "sensor": "office-1",
+            "native_id": "notice-42",
+            "object_id": "host-17",
+            "business_id": "orders",
+            "direction": "in",
+            "level": "H",
+            "confidence": "verified",
+            "observed_at": "2026-01-10T08:00:00Z",
+            "channel": "api",
+            "evidence": "record-42"
+        },
+        {
+            "id": "copy-1",
+            "source": "offline-host",
+            "epoch": "startup-a",
+            "sensor": "office-1",
+            "native_id": "notice-42",
+            "object_id": "host-17",
+            "business_id": "orders",
+            "direction": "in",
+            "level": "H",
+            "confidence": "verified",
+            "observed_at": "2026-01-10T08:00:00Z",
+            "channel": "log",
+            "evidence": "log-42"
+        },
+        {
+            "id": "alert-2",
+            "source": "offline-network",
+            "epoch": "startup-a",
+            "sensor": "counter-2",
+            "native_id": "signal-1",
+            "object_id": "host-17",
+            "business_id": "orders",
+            "direction": "in",
+            "level": "M",
+            "confidence": "verified",
+            "observed_at": "2026-01-10T08:04:00Z",
+            "channel": "api",
+            "evidence": "record-43"
+        },
+        {
+            "id": "clue-1",
+            "source": "offline-host",
+            "epoch": "startup-a",
+            "sensor": "office-1",
+            "native_id": "notice-43",
+            "object_id": "host-17",
+            "business_id": "orders",
+            "direction": "in",
+            "level": "unknown",
+            "confidence": "verified",
+            "observed_at": null,
+            "channel": "api",
+            "evidence": "record-44"
+        }
+    ],
+    "assessments": [
+        {
+            "id": "risk-01",
+            "object_id": "host-17",
+            "runtime_id": "worker-01",
+            "bulletin": "sample-01",
+            "source": "offline-host",
+            "revision": 2,
+            "observed_at": "2026-01-10T08:10:00Z",
+            "evidence": "assessment-01",
+            "applicability": "affected",
+            "exposure": "reachable",
+            "importance": "high",
+            "complete": true,
+            "entries": [
+                {
+                    "id": "front",
+                    "state": "verified",
+                    "evidence": "execution-1",
+                    "retest": "test-1"
+                }
+            ]
+        },
+        {
+            "id": "risk-02",
+            "object_id": "host-17",
+            "runtime_id": "worker-02",
+            "bulletin": "sample-01",
+            "source": "offline-host",
+            "revision": 2,
+            "observed_at": "2026-01-10T08:10:00Z",
+            "evidence": "assessment-02",
+            "applicability": "affected",
+            "exposure": "reachable",
+            "importance": "high",
+            "complete": true,
+            "entries": [
+                {
+                    "id": "front",
+                    "state": "verified",
+                    "evidence": "execution-2",
+                    "retest": "test-2"
+                }
+            ]
+        },
+        {
+            "id": "risk-03",
+            "object_id": "host-17",
+            "runtime_id": "worker-03",
+            "bulletin": "sample-01",
+            "source": "offline-host",
+            "revision": 2,
+            "observed_at": "2026-01-10T08:10:00Z",
+            "evidence": "assessment-03",
+            "applicability": "affected",
+            "exposure": "reachable",
+            "importance": "high",
+            "complete": true,
+            "entries": [
+                {
+                    "id": "front",
+                    "state": "verified",
+                    "evidence": "execution-3",
+                    "retest": "test-3"
+                },
+                {
+                    "id": "internal",
+                    "state": "uncovered",
+                    "evidence": "check-3"
+                }
+            ]
+        },
+        {
+            "id": "risk-04",
+            "object_id": "host-17",
+            "runtime_id": "worker-04",
+            "bulletin": "sample-01",
+            "source": "offline-host",
+            "revision": 2,
+            "observed_at": "2026-01-10T08:10:00Z",
+            "evidence": "assessment-04",
+            "applicability": "affected",
+            "exposure": "reachable",
+            "importance": "normal",
+            "complete": true,
+            "entries": [
+                {
+                    "id": "front",
+                    "state": "uncovered",
+                    "evidence": "check-4"
+                }
+            ]
+        },
+        {
+            "id": "risk-05",
+            "object_id": "host-17",
+            "runtime_id": "worker-05",
+            "bulletin": "sample-01",
+            "source": "offline-host",
+            "revision": 2,
+            "observed_at": "2026-01-10T08:10:00Z",
+            "evidence": "assessment-05",
+            "applicability": "affected",
+            "exposure": "reachable",
+            "importance": "normal",
+            "complete": true,
+            "entries": [
+                {
+                    "id": "front",
+                    "state": "applied",
+                    "evidence": "execution-5"
+                }
+            ]
+        },
+        {
+            "id": "risk-06",
+            "object_id": "host-17",
+            "runtime_id": "worker-06",
+            "bulletin": "sample-01",
+            "source": "offline-host",
+            "revision": 2,
+            "observed_at": "2026-01-10T08:10:00Z",
+            "evidence": "assessment-06",
+            "applicability": "not_applicable",
+            "exposure": "unknown",
+            "importance": "normal",
+            "complete": false,
+            "entries": []
+        },
+        {
+            "id": "risk-07",
+            "object_id": "host-17",
+            "runtime_id": "worker-07",
+            "bulletin": "sample-01",
+            "source": "offline-host",
+            "revision": 2,
+            "observed_at": "2026-01-10T08:10:00Z",
+            "evidence": "assessment-07",
+            "applicability": "not_applicable",
+            "exposure": "unknown",
+            "importance": "normal",
+            "complete": false,
+            "entries": []
+        },
+        {
+            "id": "risk-08",
+            "object_id": "host-17",
+            "runtime_id": "worker-08",
+            "bulletin": "sample-01",
+            "source": "offline-host",
+            "revision": 2,
+            "observed_at": "2026-01-10T08:10:00Z",
+            "evidence": "assessment-08",
+            "applicability": "not_applicable",
+            "exposure": "unknown",
+            "importance": "normal",
+            "complete": false,
+            "entries": []
+        },
+        {
+            "id": "risk-09",
+            "object_id": "host-17",
+            "runtime_id": "worker-09",
+            "bulletin": "sample-01",
+            "source": "offline-host",
+            "revision": 2,
+            "observed_at": "2026-01-10T08:10:00Z",
+            "evidence": "assessment-09",
+            "applicability": "unknown",
+            "exposure": "unknown",
+            "importance": "normal",
+            "complete": false,
+            "entries": []
+        },
+        {
+            "id": "risk-10",
+            "object_id": "host-17",
+            "runtime_id": "worker-10",
+            "bulletin": "sample-01",
+            "source": "offline-host",
+            "revision": 2,
+            "observed_at": "2026-01-10T08:10:00Z",
+            "evidence": "assessment-10",
+            "applicability": "unknown",
+            "exposure": "unknown",
+            "importance": "normal",
+            "complete": false,
+            "entries": []
+        },
+        {
+            "id": "risk-01",
+            "object_id": "host-17",
+            "runtime_id": "worker-01",
+            "bulletin": "sample-01",
+            "source": "offline-host",
+            "revision": 1,
+            "observed_at": "2026-01-10T08:05:00Z",
+            "evidence": "before-01",
+            "applicability": "affected",
+            "exposure": "reachable",
+            "importance": "high",
+            "complete": false,
+            "entries": []
+        },
+        {
+            "id": "risk-01",
+            "object_id": "host-17",
+            "runtime_id": "worker-01",
+            "bulletin": "sample-01",
+            "source": "offline-network",
+            "revision": 3,
+            "observed_at": "2026-01-10T08:11:00Z",
+            "evidence": "other-01",
+            "applicability": "not_applicable",
+            "exposure": "reachable",
+            "importance": "high",
+            "complete": false,
+            "entries": []
+        }
+    ],
+    "callbacks": []
+}

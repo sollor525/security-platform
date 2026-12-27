@@ -1,0 +1,35 @@
+{
+    "enterprise_id": "11111111-1111-4111-8111-111111111111",
+    "instance_id": "nsm-east",
+    "source_epoch": "import-01",
+    "database_id": "sample-data-1",
+    "domain": "east-prod",
+    "snapshot": "snap-1",
+    "cursor": "",
+    "next_cursor": "page-2",
+    "events": [
+        {
+            "schema_version": "1.0",
+            "product": "nsm",
+            "instance_id": "nsm-east",
+            "source_epoch": "import-01",
+            "event_id": "evt-43",
+            "category": "asset.observed",
+            "domain": "east-prod",
+            "observed_at": "2026-12-20T08:00:00Z",
+            "source_ref": "record-72",
+            "asset": {
+                "type": "listener",
+                "native_id": "listener-8",
+                "revision": "12",
+                "parent_id": "host-17"
+            },
+            "data": {
+                "transport": "tcp",
+                "address": "2001:db8::17",
+                "port": 443,
+                "quality": "complete"
+            }
+        }
+    ]
+}

@@ -1,8 +1,10 @@
 package console
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -47,8 +49,16 @@ func TestLocalStatus(t *testing.T) {
 	verify("GET", "/assets/", http.StatusNotFound, "")
 	verify("POST", "/readyz", http.StatusMethodNotAllowed, "")
 	verify("GET", "/readyz", 200, `{"status":"ready"}`)
-	failure = errors.New("模拟存储故障")
+	// 不把数据库驱动可能附带的连接信息传到健康检查响应或服务日志。
+	var output bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&output)
+	defer log.SetOutput(previous)
+	failure = errors.New("模拟存储故障，附带连接参数")
 	verify("GET", "/readyz", 503, `{"status":"unavailable"}`)
+	if bytes.Contains(output.Bytes(), []byte("附带连接参数")) || !bytes.Contains(output.Bytes(), []byte("platform check")) {
+		t.Fatal("就绪日志必须隐藏连接信息，保留本地排查方法")
+	}
 	verify("GET", "/livez", 200, `{"status":"ok"}`)
 	verify("GET", "/", 200, "index.html")
 	failure = nil

@@ -1,0 +1,85 @@
+{
+    "enterprise_id": "11111111-1111-4111-8111-111111111111",
+    "name": "示例企业",
+    "expected_revision": 0,
+    "idle_minutes": 30,
+    "max_minutes": 480,
+    "sites": [
+        {"id": "east", "name": "东区", "department": "网络部", "owner": "东区运维组", "domains": ["east-prod"]},
+        {"id": "west", "name": "西区", "department": "网络部", "owner": "西区运维组", "domains": ["west-prod"]}
+    ],
+    "users": [
+        {
+            "id": "east-user",
+            "name": "值班员",
+            "role": "operator",
+            "state": "active",
+            "domains": ["east-prod"],
+            "permissions": ["inventory.read", "network.read", "incidents.read", "reports.export"]
+        },
+        {
+            "id": "west-user",
+            "name": "值班员",
+            "role": "operator",
+            "state": "active",
+            "domains": ["west-prod"],
+            "permissions": ["inventory.read", "network.read", "incidents.read"]
+        },
+        {
+            "id": "reviewer",
+            "name": "运营分析员",
+            "role": "analyst",
+            "state": "active",
+            "domains": ["east-prod", "west-prod"],
+            "permissions": ["inventory.read", "address.read", "network.read", "incidents.read", "reports.export", "cases.manage", "assistant.read", "layout.share"]
+        },
+        {
+            "id": "approver",
+            "name": "安全审核员",
+            "role": "security_admin",
+            "state": "active",
+            "domains": ["east-prod", "west-prod"],
+            "permissions": ["inventory.read", "incidents.read", "network.read", "address.read", "reports.export", "report.review", "cases.review", "policy.approve"]
+        },
+        {
+            "id": "admin",
+            "name": "系统管理员",
+            "role": "system_admin",
+            "state": "active",
+            "domains": [],
+            "permissions": ["settings.read"]
+        },
+        {
+            "id": "auditor",
+            "name": "审计员",
+            "role": "auditor",
+            "state": "active",
+            "domains": [],
+            "permissions": ["audit.read"]
+        }
+    ],
+    "sources": [
+        {
+            "id": "nsm-east",
+            "name": "东区主机平台",
+            "owner": "主机组",
+            "kind": "product",
+            "product": "nsm",
+            "state": "disabled",
+            "domains": ["east-prod"],
+            "max_body_bytes": 65536,
+            "replay_seconds": 604800,
+            "max_pending": 1000,
+            "max_pending_bytes": 67108864,
+            "rate_per_second": 100
+        },
+        {
+            "id": "region-east",
+            "name": "东区采集器",
+            "owner": "东区运维组",
+            "kind": "collector",
+            "state": "disabled",
+            "domains": ["east-prod"]
+        }
+    ]
+}

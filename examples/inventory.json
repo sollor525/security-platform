@@ -1,0 +1,26 @@
+{
+    "enterprise_id": "11111111-1111-4111-8111-111111111111",
+    "observed_at": "2026-01-10T08:00:00Z",
+    "assets": [
+        {"id":"switch-a","domain":"east-prod","instance_id":"ledger-east","native_id":"sw-01","epoch":"unit-1","type":"device","name":"东区交换机 A","owner":"东区运维组","address":"2001:db8::17","status":"fault","evidence":"ticket-01","revision":1},
+        {"id":"switch-b","domain":"east-prod","instance_id":"ledger-east","native_id":"sw-02","epoch":"unit-1","type":"device","name":"东区交换机 B","owner":"东区运维组","address":"192.0.2.18","status":"ok","evidence":"ticket-02","revision":1},
+        {"id":"port-a7","domain":"east-prod","instance_id":"ledger-east","native_id":"sw-01-7","epoch":"port-1","type":"interface","name":"A 端口 7","parent_id":"switch-a","status":"fault","evidence":"if-7","revision":1},
+        {"id":"port-b12","domain":"east-prod","instance_id":"ledger-east","native_id":"sw-02-12","epoch":"port-1","type":"interface","name":"B 端口 12","parent_id":"switch-b","status":"ok","evidence":"if-12","revision":1},
+        {"id":"host-17","domain":"east-prod","instance_id":"ledger-east","native_id":"srv-17","epoch":"install-1","type":"host","name":"订单应用主机","owner":"应用组","address":"192.0.2.19","status":"ok","evidence":"asset-17","revision":1},
+        {"id":"orders","domain":"east-prod","instance_id":"ledger-east","native_id":"orders","epoch":"business-1","type":"business","name":"订单业务","owner":"订单组","status":"unknown","transaction":"unknown","evidence":"service-01","revision":1},
+        {"id":"switch-west","domain":"west-prod","instance_id":"ledger-west","native_id":"sw-01","epoch":"unit-1","type":"device","name":"西区交换机","owner":"西区运维组","address":"2001:db8::17","status":"ok","evidence":"ticket-03","revision":1}
+    ],
+    "relations": [
+        {"id":"cable-ab","from":"port-a7","to":"port-b12","layer":"physical","kind":"cable","confidence":"manual","instance_id":"ledger-east","reason":"现场核对跳线","evidence":"patch-01","revision":1},
+        {"id":"neighbor-a","from":"port-a7","to":"port-b12","layer":"l2","kind":"neighbor","confidence":"observed","instance_id":"ledger-east","evidence":"lldp-a","revision":1},
+        {"id":"neighbor-b","from":"port-b12","to":"port-a7","layer":"l2","kind":"neighbor","confidence":"observed","instance_id":"ledger-east","evidence":"lldp-b","revision":1},
+        {"id":"east-route","from":"host-17","to":"switch-a","layer":"l3","kind":"next-hop","confidence":"observed","instance_id":"ledger-east","evidence":"route-01","revision":1},
+        {"id":"overlay","from":"host-17","to":"switch-b","layer":"virtual","kind":"attachment","confidence":"observed","instance_id":"ledger-east","evidence":"overlay-01","revision":1},
+        {"id":"cross-site","from":"switch-b","to":"switch-west","layer":"zone","kind":"boundary","confidence":"confirmed","instance_id":"ledger-east","evidence":"boundary-01","revision":1},
+        {"id":"observed-traffic","from":"host-17","to":"switch-b","layer":"communication","kind":"flow","confidence":"observed","instance_id":"ledger-east","evidence":"flow-01","revision":1},
+        {"id":"orders-primary","from":"orders","to":"switch-a","layer":"business","kind":"primary","confidence":"confirmed","instance_id":"ledger-east","evidence":"business-01","revision":1},
+        {"id":"orders-backup","from":"orders","to":"switch-b","layer":"business","kind":"standby","confidence":"confirmed","instance_id":"ledger-east","evidence":"business-02","valid_until":"2026-01-11T08:00:00Z","revision":1},
+        {"id":"orders-pending","from":"orders","to":"host-17","layer":"business","kind":"requires","confidence":"inferred","instance_id":"ledger-east","evidence":"flow-02","revision":1},
+        {"id":"east-observation","from":"switch-a","to":"host-17","layer":"protection","kind":"observed","confidence":"observed","instance_id":"ledger-east","evidence":"monitor-01","revision":1}
+    ]
+}

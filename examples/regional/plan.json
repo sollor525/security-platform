@@ -1,0 +1,30 @@
+{
+    "enterprise_id": "11111111-1111-4111-8111-111111111111",
+    "domain": "east-prod",
+    "expected_revision": 0,
+    "collector_id": "region-east",
+    "cycle": "run-a",
+    "interval_seconds": 60,
+    "timeout_seconds": 5,
+    "retries": 1,
+    "max_parallel": 4,
+    "max_batch_bytes": 65536,
+    "max_readings": 64,
+    "items": [
+        {"id":"port-a7-rx","device_id":"switch-a","device_epoch":"unit-1","endpoint_ref":"east-read","identity_ref":"monitor-ro","vendor":"synthetic","model":"sw-a","software":"1.0","protocol":"snmpv3","version":"3-auth-priv","metric":"counter","capability":"ready","port_id":"port-a7","port_epoch":"port-1","direction":"in","max_bps":100000000,"nominal_bps":100000000,"rule":{"revision":1,"above_bps":900000,"below_bps":500000,"open_seconds":120,"recover_seconds":120,"recipient":"east-ops","maintenance_from":"2026-01-10T08:04:00Z","maintenance_until":"2026-01-10T08:06:00Z"}},
+        {"id":"link-notice","device_id":"switch-a","device_epoch":"unit-1","endpoint_ref":"east-read","identity_ref":"monitor-ro","vendor":"synthetic","model":"sw-a","software":"1.0","protocol":"trap","version":"3-auth-priv","metric":"notice","capability":"ready","port_id":"port-a7","port_epoch":"port-1"},
+        {"id":"restart-notice","device_id":"switch-a","device_epoch":"unit-1","endpoint_ref":"east-read","identity_ref":"monitor-ro","vendor":"synthetic","model":"sw-a","software":"1.0","protocol":"inform","version":"3-auth-priv","metric":"notice","capability":"ready"},
+        {"id":"neighbor","device_id":"switch-a","device_epoch":"unit-1","endpoint_ref":"east-read","identity_ref":"monitor-ro","vendor":"synthetic","model":"sw-a","software":"1.0","protocol":"lldp","version":"802.1ab","metric":"neighbor","capability":"ready","port_id":"port-a7","port_epoch":"port-1","peer":{"match":{"chassis_type":"local","chassis_id":"sw-02","port_type":"local","port_id":"sw-02-12"},"port_id":"port-b12","port_epoch":"port-1"}},
+        {"id":"syslog","device_id":"switch-a","device_epoch":"unit-1","endpoint_ref":"east-read","identity_ref":"monitor-ro","vendor":"synthetic","model":"sw-a","software":"1.0","protocol":"syslog","version":"5424-tls","metric":"notice","capability":"ready"},
+        {"id":"cpu","device_id":"switch-a","device_epoch":"unit-1","endpoint_ref":"east-read","identity_ref":"monitor-ro","vendor":"synthetic","model":"sw-a","software":"1.0","protocol":"https","version":"tls-v1","metric":"cpu","capability":"ready","schema":"controller-v1"},
+        {"id":"yang-link","device_id":"switch-a","device_epoch":"unit-1","endpoint_ref":"east-read","identity_ref":"monitor-ro","vendor":"synthetic","model":"sw-a","software":"1.0","protocol":"netconf","version":"1.1","metric":"link","capability":"ready","schema":"yang-if-2018","port_id":"port-a7","port_epoch":"port-1"},
+        {"id":"yang-resource","device_id":"switch-a","device_epoch":"unit-1","endpoint_ref":"east-read","identity_ref":"monitor-ro","vendor":"synthetic","model":"sw-a","software":"1.0","protocol":"restconf","version":"8040","metric":"resource","capability":"ready","schema":"yang-if-2018"},
+        {"id":"sync","device_id":"switch-a","device_epoch":"unit-1","endpoint_ref":"east-read","identity_ref":"monitor-ro","vendor":"synthetic","model":"sw-a","software":"1.0","protocol":"gnmi","version":"0.10","metric":"resource","capability":"ready","schema":"openconfig-if-v1"},
+        {"id":"netflow","device_id":"switch-a","device_epoch":"unit-1","endpoint_ref":"east-read","identity_ref":"monitor-ro","vendor":"synthetic","model":"sw-a","software":"1.0","protocol":"netflow","version":"9","metric":"flow","capability":"ready","schema":"flow-v1","direction":"in"},
+        {"id":"ipfix","device_id":"switch-a","device_epoch":"unit-1","endpoint_ref":"east-read","identity_ref":"monitor-ro","vendor":"synthetic","model":"sw-a","software":"1.0","protocol":"ipfix","version":"10","metric":"flow","capability":"ready","schema":"flow-v1","direction":"in"},
+        {"id":"sflow","device_id":"switch-a","device_epoch":"unit-1","endpoint_ref":"east-read","identity_ref":"monitor-ro","vendor":"synthetic","model":"sw-a","software":"1.0","protocol":"sflow","version":"5","metric":"flow","capability":"ready","schema":"flow-v1","direction":"in"},
+        {"id":"cloud","device_id":"switch-a","device_epoch":"unit-1","endpoint_ref":"east-read","identity_ref":"monitor-ro","vendor":"synthetic","model":"sw-a","software":"1.0","protocol":"cloud","version":"synthetic-v1","metric":"resource","capability":"ready","schema":"account-east"},
+        {"id":"cluster","device_id":"switch-a","device_epoch":"unit-1","endpoint_ref":"east-read","identity_ref":"monitor-ro","vendor":"synthetic","model":"sw-a","software":"1.0","protocol":"kubernetes","version":"synthetic-v1","metric":"resource","capability":"ready","schema":"cluster-east"},
+        {"id":"temperature","device_id":"switch-a","device_epoch":"unit-1","endpoint_ref":"east-read","identity_ref":"monitor-ro","vendor":"synthetic","model":"sw-a","software":"1.0","protocol":"vendor","version":"synthetic-v1","metric":"temperature","capability":"ready","schema":"sensor-v1"}
+    ]
+}

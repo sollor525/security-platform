@@ -1,0 +1,81 @@
+# Linux 离线试用包
+
+本机开发版供隔离试用。包内有三个程序、工作台页面、合成样例、[接口说明](openapi.json)、本指南、版本清单和依赖许可。默认不启用产品、采集来源或模型。只使用专用空库，切勿指向生产环境。
+
+## 在构建机生成
+
+从源码仓库根目录执行。先按开发文档完成三个 Go 程序和网页构建，保留对应 Go 工具链、模块缓存和 `web/node_modules`。脚本逐个核对 `CGO_ENABLED=0` 和 `-trimpath`，避免程序依赖构建机的 C 运行库或带入源码路径。打包用 Python 3.8 或更高版本和本机 Go，不下载依赖。仅核对已有包时只需 Python 和此脚本。
+
+```sh
+python3 -B scripts/package.py
+python3 -B scripts/package.py --verify
+```
+
+两次输出应为相同的整包 SHA-256 摘要和路径 `build/security-platform-linux.tar.gz`。将摘要通过独立可信渠道交给接收人。脚本复用字节完全相同的包，已有文件内容不同时停止。确需保留不同构建时，两条命令均可附加 `--archive build/security-platform-linux-trial2.tar.gz`，旧包原样保留。
+
+仅收录固定文件。合成样例已改、页面多出文件、文件是链接、依赖许可缺失时应检查构建和原始样例，保留现场配置。压缩包上限 64 MiB，展开上限 128 MiB。校验检查成员、版本和摘要，无法独立证明发布者身份。
+
+## 在目标机校验
+
+准备 Linux x86-64、GNU tar、sha256sum、Python 3.8 或更高版本和支持现代 JavaScript 的浏览器。三个程序按开发说明静态链接，无需安装 Go 或 Node.js。中心另需本机 PostgreSQL 16 和获准的独立数据库。包内不附数据库、证书、口令、源码或构建工具。预留解包空间和额外的数据库空间。
+
+在包所在目录执行，按实际文件名设置 `bundle`。运行 `read` 时单独输入收到的 64 位十六进制摘要。任何一步失败都停止，不要运行未核对的程序或向已有目录解包。
+
+```sh
+bundle=security-platform-linux.tar.gz
+read -r expected
+printf '%s  %s\n' "$expected" "$bundle" | sha256sum --strict -c -
+```
+
+整包通过后，在当前用户可写的全新目录展开。以下命令完成后保持在试用目录，逐项校验应全部通过。`VERSIONS.json` 记录程序和页面的联合摘要、接口及依赖版本，许可原文在 `licenses/`。
+
+```sh
+mkdir -m 700 security-platform-trial &&
+    tar --extract --no-same-owner --keep-old-files --file="$bundle" --directory=security-platform-trial &&
+    cd security-platform-trial &&
+    sha256sum --strict -c SHA256SUMS
+```
+
+可以先在无数据库时核对采集样例和只读演练。前者返回 `checked=20`、`offline=true`，后者应有 `read_only=true`、`simulated_requests=0`。两项都不访问设备。
+
+```sh
+build/collector check examples/regional/plan.json < examples/regional/batch.json
+build/rehearsal < examples/rehearsal.json
+```
+
+## 首次启动工作台
+
+1. 确认本机 PostgreSQL 正在运行。以下示例使用本机套接字、当前系统用户和已创建的空库 `security_platform`，请按实际环境修改。迁移需要建模式和表权限，运行账号须能读取 `pg_catalog.pg_control_system()` 的集群标识及读写平台数据。每步成功再继续。预期依次提示“数据库迁移完成”和“数据库连接及结构检查通过”。
+
+```sh
+export SP_DATABASE_URL='host=/var/run/postgresql dbname=security_platform'
+build/platform migrate
+build/platform check
+```
+
+2. 在交互终端为六个启用账号分别设置口令，每个 12～72 个 UTF-8 字节，不能全为空白。口令经标准输入传给平台，不写入样例。成功后访问配置版本为 1。若版本冲突，先核实是否用错库或已经初始化。
+
+```sh
+python3 -c '
+import getpass, json
+with open("examples/access.json", encoding="utf-8") as f:
+    accounts = json.load(f)["users"]
+print(json.dumps({u["id"]: getpass.getpass(u["id"] + " 口令 ") for u in accounts if u["state"] == "active"}))
+' | build/platform configure examples/access.json
+```
+
+3. 首次按顺序导入台账和运营资料，再启动前台服务。若导入失败，核对错误和已提交的版本，避免重复导入首版。
+
+```sh
+build/platform import inventory examples/inventory.json
+build/platform import operations examples/operations.json
+build/platform serve
+```
+
+4. 用本机浏览器打开[工作台](http://127.0.0.1:8080/)，点击“登录工作台”。输入企业号 `11111111-1111-4111-8111-111111111111`、账号 `reviewer` 和刚才设置的对应口令。选 `east-prod`，在资产中心查找 `host-17`，在“安全事件”的“风险覆盖”核对完整覆盖为 2/5。若 8080 被占用，可改用 `build/platform serve -listen 127.0.0.1:8081`，浏览器同步改端口。
+
+## 停止与回退
+
+退出工作台，在服务终端按 Ctrl+C。程序停止后，账号、业务数据和审计仍在该库的 `security_platform` 模式中。下次在同一试用目录设置相同的数据库连接，执行 `build/platform check` 和 `build/platform serve` 即可。
+
+更换版本前保留原包和已验证可恢复的数据库备份，先用隔离副本验证新版本。结构不兼容或业务核对失败时停止升级。回退使用匹配的程序、页面和备份，另库恢复并保持隔离。核实最新撤权、未决任务、来源进度和处理权后才能恢复服务。不得直接删除迁移记录或让旧程序读写不兼容的新库。

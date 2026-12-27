@@ -1,0 +1,163 @@
+{
+    "plan": {
+        "id": "proposal-1",
+        "revision": 1,
+        "domain": "east-prod",
+        "level": "L4",
+        "requester": "analyst",
+        "operator": "operator",
+        "rule": "offline-example",
+        "evidence": "finding-1",
+        "risk": "risk-01",
+        "exception": "none",
+        "recovery": "recovery-1",
+        "stop": "stop_on_failure",
+        "start": "2026-01-10T08:10:00Z",
+        "end": "2026-01-10T08:40:00Z",
+        "targets": [
+            {
+                "request": "request-1",
+                "instance": "mock-1",
+                "object": "object-1",
+                "revision": 2,
+                "impact": "high",
+                "group": 1
+            },
+            {
+                "request": "request-2",
+                "instance": "mock-2",
+                "object": "object-2",
+                "revision": 2,
+                "impact": "high",
+                "group": 1
+            },
+            {
+                "request": "request-3",
+                "instance": "mock-3",
+                "object": "object-3",
+                "revision": 2,
+                "impact": "high",
+                "group": 1
+            }
+        ]
+    },
+    "actors": [
+        {
+            "id": "analyst",
+            "domain": "east-prod",
+            "role": "proposer"
+        },
+        {
+            "id": "operator",
+            "domain": "east-prod",
+            "role": "operator"
+        },
+        {
+            "id": "review-a",
+            "domain": "east-prod",
+            "role": "reviewer"
+        },
+        {
+            "id": "review-b",
+            "domain": "east-prod",
+            "role": "specialist"
+        },
+        {
+            "id": "service-check",
+            "domain": "east-prod",
+            "role": "verifier"
+        }
+    ],
+    "registry": [
+        {
+            "instance": "mock-1",
+            "object": "object-1",
+            "domain": "east-prod",
+            "revision": 2,
+            "profile": "success",
+            "authorized": true,
+            "deduplicates": true,
+            "queryable": true,
+            "verified_recovery": "recovery-1",
+            "expires_at": "2026-01-10T08:50:00Z"
+        },
+        {
+            "instance": "mock-2",
+            "object": "object-2",
+            "domain": "east-prod",
+            "revision": 2,
+            "profile": "reject",
+            "authorized": true,
+            "deduplicates": true,
+            "queryable": true,
+            "verified_recovery": "recovery-1",
+            "expires_at": "2026-01-10T08:50:00Z"
+        },
+        {
+            "instance": "mock-3",
+            "object": "object-3",
+            "domain": "east-prod",
+            "revision": 2,
+            "profile": "timeout_success",
+            "authorized": true,
+            "deduplicates": true,
+            "queryable": true,
+            "verified_recovery": "recovery-1",
+            "expires_at": "2026-01-10T08:50:00Z"
+        }
+    ],
+    "approvals": [
+        {
+            "by": "review-a",
+            "kind": "manual",
+            "digest": "6b4eec20b03dac05fec7c0ba30ef46fc9c9ec43308767ee1eca2eb23e29862ac",
+            "at": "2026-01-10T08:05:00Z"
+        },
+        {
+            "by": "review-b",
+            "kind": "special",
+            "digest": "6b4eec20b03dac05fec7c0ba30ef46fc9c9ec43308767ee1eca2eb23e29862ac",
+            "at": "2026-01-10T08:06:00Z"
+        }
+    ],
+    "steps": [
+        {
+            "kind": "batch",
+            "at": "2026-01-10T08:10:00Z",
+            "group": 1
+        },
+        {
+            "kind": "batch",
+            "at": "2026-01-10T08:11:00Z",
+            "group": 1
+        },
+        {
+            "kind": "query",
+            "at": "2026-01-10T08:12:00Z",
+            "request": "request-3"
+        },
+        {
+            "kind": "review",
+            "at": "2026-01-10T08:14:00Z",
+            "request": "request-1",
+            "by": "service-check",
+            "status": "passed",
+            "observed_at": "2026-01-10T08:13:00Z",
+            "receipt": "check-1",
+            "evidence": "business-1"
+        },
+        {
+            "kind": "withdrawal",
+            "at": "2026-01-10T08:16:00Z",
+            "request": "request-3",
+            "status": "reversed",
+            "observed_at": "2026-01-10T08:15:00Z",
+            "receipt": "reversal-1",
+            "evidence": "verification-1"
+        },
+        {
+            "kind": "checkpoint",
+            "at": "2026-01-10T08:40:00Z"
+        }
+    ]
+}
