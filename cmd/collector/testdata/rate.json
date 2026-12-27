@@ -1,0 +1,29 @@
+{
+    "before": {
+        "source": "sample-region",
+        "domain": "sample-zone",
+        "device": "switch-1",
+        "boot": "boot-3",
+        "port": "port-1",
+        "port_epoch": "port-1-a",
+        "direction": "in",
+        "width_bits": 64,
+        "time_ms": 1700000000000,
+        "bytes": 1000000
+    },
+    "after": {
+        "source": "sample-region",
+        "domain": "sample-zone",
+        "device": "switch-1",
+        "boot": "boot-3",
+        "port": "port-1",
+        "port_epoch": "port-1-a",
+        "direction": "in",
+        "width_bits": 64,
+        "time_ms": 1700000060000,
+        "bytes": 8500000
+    },
+    "continuity": "continuous",
+    "max_bps": 100000000,
+    "nominal_bps": 100000000
+}

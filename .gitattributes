@@ -1,0 +1,2 @@
+internal/storage/migrations/*.sql text eol=lf
+cmd/collector/testdata/*.json text eol=lf
