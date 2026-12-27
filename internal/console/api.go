@@ -47,6 +47,7 @@ type action func(request) (any, error)
 // api 持有当前管理入口的连接池引用、路由及资源限额，不保存业务资料或明文登录材料。
 type api struct {
 	analysisSlots chan struct{}  // 分析与运营联查合计最多两个并行请求，为其他管理操作留出连接。
+	wholeExport   chan struct{}  // 其中至多一个整份导出，避免批量下载占满交互查询名额。
 	pool          *pgxpool.Pool  // 生命周期由主进程管理。
 	mux           *http.ServeMux // 只装载人员管理入口。
 	logins        chan struct{}  // 同时计算口令的数量上限。
@@ -58,10 +59,11 @@ type api struct {
 
 // management 注册只允许人员访问的操作。登录及退出单独管理 Cookie，其他请求都要经过授权事务。
 func management(ctx context.Context, pool *pgxpool.Pool, reader analysis.Reader) http.Handler {
-	a := &api{analysisSlots: make(chan struct{}, 2), pool: pool, mux: http.NewServeMux(), logins: make(chan struct{}, 4), subscribers: make(chan struct{}, 32)}
+	a := &api{analysisSlots: make(chan struct{}, 2), wholeExport: make(chan struct{}, 1),
+		pool: pool, mux: http.NewServeMux(), logins: make(chan struct{}, 4), subscribers: make(chan struct{}, 32)}
 	a.reports()
 	a.assistance()
-	const analysisFields = "domain version export from to clock source sensor business direction call_id service native_id template protocol status state rule level object incident_id tx_page alert_page limit sort match method rule_version raw_level confidence suppressed gap"
+	const analysisFields = "domain version export export_scope from to clock bucket source sensor business direction call_id service native_id template protocol status state rule level object incident_id tx_page alert_page limit sort match method rule_version raw_level confidence suppressed gap"
 	a.register("GET /api/v1/analysis", "analysis.read", "analysis.read", analysisFields, func(r request) (any, error) {
 		return analysis.Read(r, r.tx, r.scope, reader, r.query)
 	})
@@ -136,6 +138,16 @@ func (a *api) register(pattern, permission, name, fields string, fn action) {
 		defer cancel()
 		auditName := name
 		if slots != nil {
+			// 先检查下载专用额度。已有整份下载时，后续下载不能占住余下的查阅名额。
+			if query.Has("export") && query.Get("export_scope") == "all" {
+				select {
+				case a.wholeExport <- struct{}{}:
+					defer func() { <-a.wholeExport }()
+				default:
+					failure(w, errBusy)
+					return
+				}
+			}
 			select {
 			case slots <- struct{}{}:
 				defer func() { <-slots }()
@@ -162,6 +174,10 @@ func (a *api) register(pattern, permission, name, fields string, fn action) {
 				return err
 			}
 			data, err = json.Marshal(result)
+			// 整份分析导出同时限制行数和最终文件字节数。超限在会话审计提交前拒绝，不发送文件前缀。
+			if err == nil && auditName == "analysis.export" && query.Get("export_scope") == "all" && len(data) > 16<<20 {
+				return analysisdb.ErrBudget
+			}
 			return err
 		})
 		if err != nil {

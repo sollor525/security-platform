@@ -95,9 +95,12 @@ class Client:
         self.cookie = ""  # 仅在本轮登录后由当前身份持有。
         self.contract = contract  # 可选的公开接口校验器，不保留往返正文。
 
-    def call(self, path, method="GET", data=None, expect=200):
-        """核对响应状态、禁缓存标记及可选的正文契约。关闭每次连接，出错时不输出凭证和正文。"""
+    def call(self, path, method="GET", data=None, expect=200, policy_revision=None):
+        """核对响应与可选的正文契约。仅分析产品交付可带协商修订号，出错不输出凭证和正文。"""
         headers = {}
+        if policy_revision is not None:
+            require(self.tls and path == "/integration/v2/events" and method == "POST", "协商修订仅供分析收件")
+            headers["X-SP-Policy-Revision"] = str(policy_revision)
         if self.cookie:
             headers["Cookie"] = self.cookie
         if data is not None:

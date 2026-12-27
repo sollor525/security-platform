@@ -1,0 +1,20 @@
+{
+    "instance_id": "edge-gw",
+    "domain": "east-prod",
+    "sensor": "gateway-a",
+    "source_epoch": "1234567890abcdef1234567890abcdef",
+    "gateway_policy_revision": 42,
+    "gateway_policy_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+    "bundle_revision": "17",
+    "bundle_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+    "signatures": [
+        {
+            "rule_id": 15,
+            "profile_id": 4,
+            "sid": 7301
+        }
+    ],
+    "from": 1797753600,
+    "to": 1797753659,
+    "alert_time_verified": true
+}

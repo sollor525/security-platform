@@ -14,6 +14,9 @@ import (
 // ErrFilter 表示查询条件无效，不能清空条件后重新查询。
 var ErrFilter = errors.New("分析查询条件或分页无效")
 
+const maxBuckets = 120     // 无论是否有样本，指定粒度的时间范围至多覆盖 120 个自然段。
+const maxExportRows = 1000 // 单次整份导出只取一个类别，超限时拒绝整个请求。
+
 var (
 	identifier = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,128}$`)
 	batchID    = regexp.MustCompile(`^[a-f0-9]{32}$`)
@@ -31,7 +34,7 @@ func (s Scope) valid() bool {
 	return validID(s.Enterprise) && validID(s.Domain) && batchID.MatchString(s.Batch)
 }
 
-// FilterFrom 仅读取管理入口核权后剩下的查询参数。拒绝重复、未知、空值和未配对的时间端点。
+// FilterFrom 仅读取管理入口核权后剩下的查询参数。拒绝重复、未知、空值、未配对时间或过多时段。
 func FilterFrom(values url.Values) (Filter, error) {
 	var q Filter
 	strings := map[string]*string{
@@ -41,7 +44,7 @@ func FilterFrom(values url.Values) (Filter, error) {
 		"object": &q.Object, "incident_id": &q.IncidentID, "clock": &q.Clock, "sort": &q.Sort,
 		"method": &q.Method, "match": &q.Match, "rule_version": &q.RuleVersion, "raw_level": &q.RawLevel,
 		"confidence": &q.Confidence, "suppressed": &q.Suppressed, "gap": &q.Gap,
-		"alert_id": &q.AlertID,
+		"alert_id": &q.AlertID, "bucket": &q.Bucket,
 	}
 	pages := map[string]*int{"tx_page": &q.TxPage, "alert_page": &q.AlertPage, "limit": &q.Limit}
 	for key, list := range values {
@@ -76,10 +79,38 @@ func FilterFrom(values url.Values) (Filter, error) {
 	return q.normalized()
 }
 
-// normalized 补足缺省分页、时间口径和排序；同样检查直接构造的 Filter，避免省略参数时绕过限制。
+// bucketSeconds 给出固定时段的秒数。自动粒度和未识别的值返回零，后者由 normalized 拒绝。
+func (q Filter) bucketSeconds() int64 {
+	switch q.Bucket {
+	case "minute":
+		return 60
+	case "hour":
+		return 3600
+	case "day":
+		return 86400
+	}
+	return 0
+}
+
+// limits 分别限定两类明细。整份导出在分析库内就排除另一类明细，其他统计仍参加完整性核对。
+func (q Filter) limits() (int, int) {
+	switch q.ExportAll {
+	case "transactions":
+		return maxExportRows, 0
+	case "alerts":
+		return 0, maxExportRows
+	default:
+		return q.Limit, q.Limit
+	}
+}
+
+// normalized 补足缺省分页、时间口径、粒度和排序。同样检查直接构造的 Filter，避免绕过限制。
 func (q Filter) normalized() (Filter, error) {
 	if q.Clock == "" {
 		q.Clock = "observed"
+	}
+	if q.Bucket == "" {
+		q.Bucket = "auto"
 	}
 	if q.Sort == "" {
 		q.Sort = "recent"
@@ -93,6 +124,10 @@ func (q Filter) normalized() (Filter, error) {
 	if q.Limit == 0 {
 		q.Limit = 20
 	}
+	if q.ExportAll != "" && (q.ExportAll != "transactions" && q.ExportAll != "alerts" ||
+		q.TxPage != 1 || q.AlertPage != 1 || q.Limit != 20) {
+		return Filter{}, ErrFilter
+	}
 	if q.TxPage < 1 || q.TxPage > maxInputs || q.AlertPage < 1 || q.AlertPage > maxInputs || q.Limit < 1 || q.Limit > 100 ||
 		q.Clock != "observed" && q.Clock != "received" || q.Sort != "recent" && q.Sort != "duration" {
 		return Filter{}, ErrFilter
@@ -102,6 +137,13 @@ func (q Filter) normalized() (Filter, error) {
 	if !q.From.IsZero() || !q.To.IsZero() {
 		q.From, q.To = q.From.UTC(), q.To.UTC()
 		if q.From.Year() < 2000 || q.To.After(time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)) || !q.From.Before(q.To) {
+			return Filter{}, ErrFilter
+		}
+	}
+	if q.Bucket != "auto" {
+		// 只按时长计数会漏掉首尾的两个不完整段。终点不含，恰好对齐时属于前一段。
+		step := q.bucketSeconds()
+		if step == 0 || q.From.IsZero() || q.To.Add(-time.Nanosecond).Unix()/step-q.From.Unix()/step >= maxBuckets {
 			return Filter{}, ErrFilter
 		}
 	}

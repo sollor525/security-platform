@@ -24,7 +24,7 @@ npm --prefix web run build
 | `web/src` → `web/dist` | Vue 工作台。启动时中心只读取首页、`assets/console.js` 和 `assets/console.css`。修改页面后重新构建并重启管理入口。运行时无需 Node.js、线上脚本或第三方字体 |
 | `cmd/collector` → `build/collector` | 校验采样、计算速率与队列管理均可离线运行。只有显式执行 `deliver` 才向本机中心提交队首一批。无需数据库，不联系设备 |
 | `cmd/rehearsal` → `build/rehearsal` | [离线审批演练](REHEARSAL.md)。只读入合成场景并输出结果，不会给产品下发动作 |
-| `cmd/analysis-adapter` → `build/analysis-adapter` | [离线转换](ANALYSIS_ADAPTER.md)已获准的事务和签名告警分页，不连接产品或数据库 |
+| `cmd/analysis-adapter` → `build/analysis-adapter` | 离线转换 [NDR-NG 事务与告警](ANALYSIS_ADAPTER.md)、[网关告警](ANALYSIS_SEGW.md)和 [VPP-IPS 单次告警](ANALYSIS_IPS.md)。另支持 [NDR-NG、NTA 本机只读同步](ANALYSIS_SYNC.md) |
 | `internal/`、`examples/`、`scripts/` | 各业务包和同目录 Go 测试、合成样本、隔离运行和浏览器验证脚本。数据库变更放在 `internal/storage/migrations/`，发布过的脚本只能顺序追加 |
 
 ## 本机运行
@@ -69,7 +69,7 @@ python3 -B scripts/smoke.py --test-storage --race --business --recovery
 - `--contract` 在业务检查中按 [OpenAPI 3.1](openapi.json) 校验内嵌示例、成功请求和实际响应。发生预期拒绝时只核对错误响应。每个公开操作必须至少有一次成功调用。校验只解析本地引用，不下载外部定义。使用这一选项时，测试用 Python 环境需提前准备 `openapi-schema-validator==0.6.3`、`jsonschema==4.23.0` 和 `referencing==0.35.1` 及其依赖。用 `python3 -B scripts/smoke.py --contract` 单独复核。默认验收和运行程序不需要这些库。
 - `--browser`、`--capacity`、`--recovery` 均包含业务检查。它们分别增加浏览器回归、容量测量和备份恢复。后两项使用的计时口径见[验收记录](VALIDATION.md)。容量测量更新 `build/measurement.json`，已有非本脚本产物时拒绝覆盖。
 - `--analysis-preview` 单独从终端运行，使用临时实例展示订单首版及补件后的变化。只供手工浏览，按提示结束后清理。
-- `--analysis` 和交互试用均须另备本机 ClickHouse。会在独立测试库和临时分析实例核对[事务、告警及多点关联](ANALYSIS.md)。与 `--test-storage` 同用还会运行 Go 的 ClickHouse 实库测试。`--contract` 同时核对[分析接口](analysis-openapi.json)，`--capacity` 增测两种收件负载并更新 `build/analysis-measurement.json`。
+- `--analysis` 和交互试用均须另备本机 ClickHouse。会在独立测试库和临时分析实例核对[事务、告警及多点关联](ANALYSIS.md)。与 `--test-storage` 同用还会运行 Go 的 ClickHouse 实库测试。`--contract` 同时核对[分析接口](analysis-openapi.json)，`--capacity` 增测收件、局部重算和查询，更新 `build/analysis-measurement.json`。指定 `SP_TEST_NDR_BIN`、`SP_TEST_NTA_BIN` 后分别用[隔离的产品管理程序](ANALYSIS_SYNC.md)验证只读接入。
 
 浏览器检查和容量测量使用 Playwright 1.60.0 与匹配的 Chromium。准备机可执行 `npm install --prefix build/browser --no-save playwright@1.60.0` 和 `build/browser/node_modules/.bin/playwright install chromium`。离线主机预先带入匹配的依赖和浏览器，已有可用安装时将 `NODE_PATH` 指向其模块目录即可。只有显式设置 `SP_SCREENSHOTS` 才会保存合成画面。
 

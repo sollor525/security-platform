@@ -1,0 +1,87 @@
+{
+    "items": [
+        {
+            "event": {
+                "id": 102,
+                "boot_id": "1234567890abcdef1234567890abcdef",
+                "thread": 0,
+                "seq": "9007199254740993",
+                "unix_ns": "1797753601123456789",
+                "kind": 3,
+                "reason": 19,
+                "policy_revision": 42,
+                "policy_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+                "rule_id": 15,
+                "profile_id": 4,
+                "sid": 7301
+            },
+            "policy_event_id": 102,
+            "policy": {
+                "state": "verified",
+                "revision": 42,
+                "digest": "1111111111111111111111111111111111111111111111111111111111111111",
+                "rule": {
+                    "id": 15,
+                    "profile_id": 4,
+                    "action": "allow"
+                },
+                "inspection": {
+                    "state": "verified",
+                    "bundle_revision": "17",
+                    "bundle_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+                    "signature": {
+                        "profile_id": 4,
+                        "sid": 7301,
+                        "action": "alert"
+                    }
+                }
+            }
+        },
+        {
+            "event": {
+                "id": 101,
+                "boot_id": "1234567890abcdef1234567890abcdef",
+                "thread": 0,
+                "seq": "9007199254740992",
+                "unix_ns": "1797753600123456789",
+                "kind": 3,
+                "reason": 19,
+                "policy_revision": 42,
+                "policy_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+                "rule_id": 15,
+                "profile_id": 4,
+                "sid": 7301
+            },
+            "policy_event_id": 101,
+            "policy": {
+                "state": "verified",
+                "revision": 42,
+                "digest": "1111111111111111111111111111111111111111111111111111111111111111",
+                "rule": {
+                    "id": 15,
+                    "profile_id": 4,
+                    "action": "allow"
+                },
+                "inspection": {
+                    "state": "verified",
+                    "bundle_revision": "17",
+                    "bundle_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+                    "signature": {
+                        "profile_id": 4,
+                        "sid": 7301,
+                        "action": "alert"
+                    }
+                }
+            }
+        }
+    ],
+    "next_before": "0",
+    "status": {
+        "first_id": 1,
+        "last_id": 102,
+        "last_read": 1797753660,
+        "failures": 0,
+        "disk_purged_events": 0,
+        "has_gaps": false
+    }
+}

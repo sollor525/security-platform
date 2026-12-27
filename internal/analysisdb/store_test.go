@@ -17,6 +17,13 @@ import (
 	"github.com/sollor525/security-platform/internal/analytics"
 )
 
+// prepare 为单片测试返回与实际写入一致的标记、明细和核对摘要。
+func prepare(scope Scope, snapshot analytics.Snapshot) ([]record, Seal, error) {
+	w := writeSet{seen: make(map[string]bool)}
+	seal, err := w.prepare(scope, snapshot)
+	return w.rows, seal, err
+}
+
 // TestPrepare 检查不同输入次序、同键改写、重复行及不同范围的空版本标记。
 func TestPrepare(t *testing.T) {
 	scope := Scope{Enterprise: "test", Domain: "east", Batch: strings.Repeat("3", 32)}
@@ -25,6 +32,15 @@ func TestPrepare(t *testing.T) {
 	rows, seal, err := prepare(scope, input)
 	if err != nil || seal.Count != 10 || len(rows) != 11 || !digestID.MatchString(seal.Digest) {
 		t.Fatalf("首次版本行数或摘要错误，%+v %v", seal, err)
+	}
+	// 共用片的字节预算必须包含存在标记，且必须按该片的实际编号计量。
+	bytes := 0
+	for _, row := range rows {
+		bytes += len(row.Payload)
+	}
+	piece := Piece{Batch: scope.Batch, Snapshot: input}
+	if estimated, err := piece.PayloadBytes(scope); err != nil || estimated != bytes {
+		t.Fatalf("发布前计量 %d，实际写入 %d，错误 %v", estimated, bytes, err)
 	}
 	slices.Reverse(input.Transactions)
 	slices.Reverse(input.Alerts)
@@ -80,10 +96,11 @@ func TestUncertainInsert(t *testing.T) {
 				}
 				return nil, io.ErrUnexpectedEOF
 			}
-			if requests != 2 || r.URL.Query().Get("param_batch") != scope.Batch || !bytes.Contains(body, []byte("SELECT DISTINCT")) {
+			if requests != 2 || r.URL.Query().Get("param_batches") != "['"+scope.Batch+"']" || !bytes.Contains(body, []byte("SELECT DISTINCT")) {
 				t.Fatal("未知结果未按原写入号核对")
 			}
-			result := expected
+			result := proof{Count: expected.Count, DistinctKeys: expected.Count, Inputs: len(snapshot.Transactions) + len(snapshot.Alerts),
+				Bytes: 1024, Batches: []string{scope.Batch}, Sizes: []int{expected.Count + 1}, Digests: []string{expected.Digest}}
 			if mismatch {
 				result.Count--
 			}
@@ -129,14 +146,17 @@ func TestReportChecks(t *testing.T) {
 	if _, err := groups(groupsOf, 8, 10); !errors.Is(err, errReply) {
 		t.Fatal("局部分组被当作全量")
 	}
-	r := report{TransactionStats: TransactionStats{Requests: 1, Errors: 1}, Findings: 1, Seconds: []int64{1700000000, 1700007200},
-		TxCounts: []int{1, 0}, ErrorCounts: []int{1, 0}, FindingCounts: []int{0, 1}}
-	out, step, err := r.buckets()
+	r := report{TransactionStats: TransactionStats{Requests: 1, Errors: 1}, Findings: 1, Alerts: 1, Deliveries: 1,
+		FirstSecond: 1700000000, LastSecond: 1700007200, Step: 300,
+		Seconds: []int64{1699999800, 1700007000}, TxCounts: []int{1, 0}, ErrorCounts: []int{1, 0}, FindingCounts: []int{0, 1},
+		DeliveryCounts: []int{0, 1}, AlertCounts: []int{0, 1}, ClueCounts: []int{0, 0}, SuppressedCounts: []int{0, 0},
+		RetryCounts: []int{0, 0}, CopyCounts: []int{0, 0}, CallCounts: []int{0, 0}, IncidentCounts: []int{0, 0}}
+	out, step, err := r.buckets(Filter{})
 	if err != nil || step != 300 || len(out) != 2 || out[0].Errors != 1 || out[1].Findings != 1 {
 		t.Fatalf("时段汇总不符，%v %v", out, err)
 	}
 	r.ErrorCounts[1] = 1
-	if _, _, err := r.buckets(); !errors.Is(err, errReply) {
+	if _, _, err := r.buckets(Filter{}); !errors.Is(err, errReply) {
 		t.Fatal("接受无请求时段中的错误数")
 	}
 	if _, err := page[analytics.AlertRow]([]string{}, 1, 1, 1); !errors.Is(err, errReply) {

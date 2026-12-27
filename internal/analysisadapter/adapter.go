@@ -1,5 +1,5 @@
 // Package analysisadapter 把获准的 NDR-NG 脱敏元数据页转换为统一平台的只读观察。
-// 只处理本次交付的内存数据，不访问产品网络、数据库、证据文件或人员登录信息。
+// Convert 只处理离线页。Open 单独启用本机只读分页，不访问数据库或证据文件。
 package analysisadapter
 
 import (

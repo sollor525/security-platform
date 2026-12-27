@@ -9,6 +9,7 @@ import shutil
 import ssl
 import subprocess
 import tempfile
+import time
 from urllib.parse import urlencode
 
 from acceptance import Client, EXAMPLES, PLATFORM, ROOT, certificates, login, require, run
@@ -19,7 +20,7 @@ FIXTURES = EXAMPLES / "analysis"
 DOMAIN = "east-prod"
 QUERY = "/analysis?domain=" + DOMAIN
 BASE = "/integration/v2"
-TABLE = "default.security_platform_analysis_v1"
+TABLE = "default.security_platform_analysis_v2"
 WINDOW = {"from": "2026-12-20T08:00:00Z", "to": "2026-12-20T08:01:00Z"}
 
 
@@ -38,7 +39,8 @@ def write(work, name, value):
 def postgres(env, sql):
     """仅在 smoke.py 刚创建的独立数据库中模拟到期和核对清单。查询限固定测试语句。"""
     dsn = env["SP_DATABASE_URL"]
-    require(dsn.endswith(" dbname=analysis_trial") and dsn.startswith("host=/tmp/sp-smoke-"), "需要独立分析验收库")
+    require(dsn.endswith((" dbname=analysis_trial", " dbname=restored_analysis"))
+            and dsn.startswith("host=/tmp/sp-smoke-"), "需要独立分析验收库")
     binary = shutil.which("psql", path=os.environ.get("PG_BINDIR"))
     require(binary, "分析验收还需要 PostgreSQL 的 psql")
     return subprocess.check_output([binary, "-XAtq", "-v", "ON_ERROR_STOP=1", "-d", dsn, "-c", sql],
@@ -54,7 +56,7 @@ def expect_failure(env, message, *args):
 
 
 def initial_config(env, work, products, capacity, preview):
-    """给四个模拟产品分别绑定一张证书，给两位分析使用者分配不同的证据和下载权限。"""
+    """给各模拟产品分别绑定一张证书，给两位分析使用者分配不同的证据和下载权限。"""
     config = json.loads((EXAMPLES / "access.json").read_bytes())
     account = {u["id"]: u for u in config["users"]}
     account["east-user"]["permissions"].extend(["analysis.read", "analysis.evidence", "analysis.export"])
@@ -87,6 +89,13 @@ def initial_config(env, work, products, capacity, preview):
     ledger = {"enterprise_id": config["enterprise_id"], "domain": DOMAIN,
               "policy": {"revision": 1, "window_seconds": 300, "minimum": 2, "sources": sources,
                          "targets": [], "auto_case": {"owner": "reviewer", "hours": 24}}, "alerts": []}
+    # 两份评估的运行号和公告相同，只有对象号不同。调查时不允许据此带入其他对象的执行和复测结果。
+    samples = json.loads((EXAMPLES / "operations.json").read_bytes())
+    sources.append(samples["policy"]["sources"][0])
+    first = samples["assessments"][0]
+    elsewhere = dict(first["entries"][0], evidence="execution-elsewhere", retest="test-elsewhere")
+    ledger["assessments"] = [dict(first, object_id="orders"),
+                             dict(first, id="risk-elsewhere", evidence="assessment-elsewhere", entries=[elsewhere])]
     for event in fixture("events")["events"]:
         if event["event_id"] in ("A1", "A2"):
             allowed = ("native_id", "channel", "level", "confidence", "direction", "business_id", "observed_at", "object_id")
@@ -177,6 +186,11 @@ def check_version(user, updated=False, version=""):
     by_id = {row["native_id"]: row for row in data["transactions"]}
     require(by_id["T2"]["call_id"] == by_id["B9"]["call_id"] != by_id["T1"]["call_id"], "调用关联错误")
     require(sum(item["requests"] for item in data["trend"]) == 3, "趋势和汇总不一致")
+    for field in ("deliveries", "copies", "retries", "alerts", "findings", "clues", "suppressed"):
+        require(sum(bucket[field] for bucket in data["trend"]) == a[field], "分时告警与总计不一致 " + field)
+    # 两条告警在第 3、5 秒指向同一事件与调用，不能将逐段计数相加作为整窗计数。
+    require(sum(item["calls"] for item in data["trend"]) == 2
+            and sum(item["incidents"] for item in data["trend"]) == 2, "不同时间段丢失关联或整窗未去重")
     return view
 
 
@@ -186,10 +200,16 @@ def check_access(east, reviewer, version):
     read(east, 400, limit=101)
     read(east, 400, **{"from": WINDOW["from"]})
     read(east, 400, **{"export": "alerts"})
+    read(east, 400, version=version, export_scope="all")
+    read(east, 400, export="transactions", export_scope="all")
+    read(east, 400, version=version, export="transactions", export_scope="other")
+    for name in ("tx_page", "alert_page", "limit"):
+        read(east, 400, version=version, export="alerts", export_scope="all", **{name: 1})
     read(reviewer, 410, version=version)
     read(reviewer, 403, native_id="T2")
     hidden = read(reviewer)
     read(reviewer, 403, version=hidden["version"], export="transactions")
+    read(reviewer, 403, version=hidden["version"], export="alerts", export_scope="all")
     for row in hidden["result"]["transactions"] + hidden["result"]["alerts"]:
         require(not any(row.get(k) for k in ("native_id", "epoch", "origins", "links", "connection_id", "transaction_id")),
                 "只读人员获得证据字段")
@@ -202,6 +222,12 @@ def check_access(east, reviewer, version):
             "事务导出未按指定页或混入告警")
     page = read(east, version=version, alert_page=2, limit=1, export="alerts")
     require(len(page["result"]["alerts"]) == 1 and not page["result"]["transactions"], "告警导出未按指定页或混入事务")
+    for kind, other in (("transactions", "alerts"), ("alerts", "transactions")):
+        download = read(east, version=version, clock="received", export=kind, export_scope="all")
+        require("inputs" not in download and download["version"] == version
+                and download["query"] == {"clock": "received", "export_scope": "all"}
+                and download["result"][kind] == all_rows[kind] and not download["result"][other]
+                and not download["result"]["trend"], "整份导出更换范围、夹带资料或漏行")
     empty = read(east, version=version, service="unknown")["result"]["transaction_stats"]
     require(empty["error_ratio"] is None and empty["p95_ms"] is None, "空统计返回了比例或时长")
 
@@ -231,8 +257,8 @@ def check_operations(east, reviewer, version):
 
 def check_rebuild(env, roles, worker, writer, east, receipts, clients):
     """在本次隔离分析库精确移去一批明细。缺件时查询、导出均不能拼凑数字，管理库仍可独立工作。"""
-    batch = postgres(env, "SELECT current_batch FROM security_platform.analysis_domains WHERE domain_id='east-prod'")
-    require(len(batch) == 32 and all(c in "0123456789abcdef" for c in batch), "没有合法的发布清单")
+    ids, _, _ = current_segments(env)
+    batch = sorted(ids)[0]
     old = read(east)["version"]
     statement = f"ALTER TABLE {TABLE} DELETE WHERE batch='{batch}' AND kind!='m' SETTINGS mutations_sync=1"
     status, _ = execute(roles["sp_writer"], statement)
@@ -263,7 +289,13 @@ def check_mappings(env, work, policy, clients, east, worker, writer):
     read(east, 410, version=previous)
     submit(clients, events[0], 403)
     negotiate(clients, policy)
-    mapping_receipts = [submit(clients, item) for item in events]
+    # 模拟另一进程已协商新修订，旧进程在途交付必须被拒绝。固定修订的请求不改变原件正文。
+    client = clients[events[0]["instance_id"]]
+    stale = client.call(BASE + "/events", "POST", events[0], 409, policy_revision=1)
+    require(stale["code"] == "revision_conflict", "旧同步器误用新协商，或冲突未指明授权修订")
+    client.call(BASE + "/events", "POST", events[0], 422, policy_revision="02")
+    mapping_receipts = [client.call(BASE + "/events", "POST", events[0], 201, policy_revision=2)]
+    mapping_receipts.extend(submit(clients, item) for item in events[1:])
     run(writer, *worker)
     current = check_version(east, updated=True)
     require(current["rule_revision"] == 2, "旧规则混入新版本")
@@ -343,6 +375,134 @@ def check_revisions(env, clients, east, worker, writer):
     require(active["state"] == "request_only" and active["status"] == 0, "更正到期后旧响应重新可见")
 
 
+def events(label, calls):
+    """一笔合成调用由两个观察点各送一笔事务和一条告警。独立对象、连接和尝试号避免不同组相互成案。"""
+    source = fixture("events")["events"]
+    templates = {item["event_id"]: item for item in source}
+    batch = []
+    for i in range(calls):
+        prefix = f"{label}-{i}-"
+        for key in ("T2", "B9", "A1", "A2"):
+            item = dict(templates[key], event_id=prefix + key, source_ref=prefix + key)
+            if "transaction" in item:
+                item["transaction"] = dict(item["transaction"], business_id=label, native_id=prefix + key,
+                                           attempt_id=prefix + "call", connection_id=prefix + key)
+            else:
+                alert = item["alert"]
+                item["alert"] = dict(alert, business_id=label, native_id=prefix + key, object_id=prefix + "orders",
+                                     transaction_id=prefix + alert["transaction_id"])
+            batch.append(item)
+    return batch
+
+
+def domain_status(env, target):
+    """使用不带分析库身份的维护命令读取单域占用，核对实际限制和重算范围。"""
+    observed = subprocess.run([PLATFORM, "analysis-status", *target], env=env, cwd=ROOT, timeout=15,
+                              stdout=subprocess.PIPE, check=True)
+    state = json.loads(observed.stdout)
+    require(state["enabled"] and not state["publishing"] and state["max_batches"] == 64
+            and state["max_online"] == 65536 and state["max_online_bytes"] == 64 * 1024 * 1024
+            and 0 <= state["rebuilt"] <= state["inputs"] <= state["max_online"], "容量上限或重算统计有误")
+    return state
+
+
+def watch_cleanup(env, admin, target):
+    """观察常驻维护进程首次清理，无需等第二轮。确认收到正常终止信号后能退出并关闭连接。"""
+    before = domain_status(env, target)
+    require(before["cleanup_due"] > 0, "实际到期批次未在维护命令中显示")
+    with subprocess.Popen([PLATFORM, "analysis-clean", *target, "-watch"], env=admin, cwd=ROOT) as cleaner:
+        try:
+            deadline = time.monotonic() + 65
+            while time.monotonic() < deadline and cleaner.poll() is None:
+                after = domain_status(env, target)
+                if after["cleanup_due"] == 0:
+                    require(after["batches"] == before["batches"] - before["cleanup_due"], "常驻维护多删了批次")
+                    break
+                time.sleep(0.25)
+            else:
+                raise RuntimeError("常驻维护未在期限内完成本轮清理")
+        finally:
+            if cleaner.poll() is None:
+                cleaner.terminate()
+            try:
+                cleaner.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                cleaner.kill()
+                cleaner.wait()
+                raise
+        require(cleaner.returncode == 0, "常驻清理未正常退出")
+
+
+def current_segments(env):
+    """读取临时库当前清单，独立核对物理片、参与计算的原件和整版有效原件数。"""
+    row = json.loads(postgres(env, """SELECT jsonb_build_object('ids', b.segments, 'rebuilt', b.rebuilt_count,
+        'inputs', (SELECT sum((piece->>'count')::int) FROM jsonb_array_elements(b.input_summary) AS piece))
+        FROM security_platform.analysis_domains d JOIN security_platform.analysis_batches b ON b.batch_id=d.current_batch
+        WHERE d.domain_id='east-prod' AND b.phase='published'"""))
+    require(len(set(row["ids"])) == len(row["ids"]) and 1 <= len(row["ids"]) <= 128
+            and all(len(i) == 32 and not set(i).difference("0123456789abcdef") for i in row["ids"]), "当前版本片号不合法")
+    return set(row["ids"]), row["rebuilt"], row["inputs"]
+
+
+def check_incremental(env, clients, east, admin, target, worker, writer, roles):
+    """让新告警同时命中两个独立旧片，验证桥接、重投、撤回、旧页、清理与整域重建的一致性。"""
+    original, _, base = current_segments(env)
+    a, b, left, right = events("join", 1)
+    # 两个主键先独立发布。告警甲的事务引用命中甲片，告警乙借对象和独立来源形成事件。
+    submit(clients, a)
+    run(writer, *worker)
+    first, rebuilt, size = current_segments(env)
+    require(first > original and rebuilt == 1 and size == base + 1, "独立追加触发无关旧片重建")
+    submit(clients, right)
+    run(writer, *worker)
+    second, rebuilt, size = current_segments(env)
+    require(second > first and rebuilt == 1 and size == base + 2, "未到达的事务影响独立告警的重算范围")
+    prior = read(east, **WINDOW, business="join")
+    require(prior["result"]["alert_stats"]["incidents"] == 0, "单一告警提前成案")
+    submit(clients, left)
+    run(writer, *worker)
+    linked, rebuilt, size = current_segments(env)
+    require(rebuilt == 3 and size == base + 3 and linked.intersection(second) == original,
+            "迟到告警没有同时命中对应事务和告警窗口，或误动无关片")
+    submit(clients, b)
+    submit(clients, a, 200)
+    run(writer, *worker)
+    complete, rebuilt, size = current_segments(env)
+    state = domain_status(env, target)
+    require(state["pending_changes"] == state["pending_deliveries"] == 0 and state["oldest_pending_at"] is None
+            and state["inputs"] == size and state["rebuilt"] == rebuilt and state["segments"] == len(complete)
+            and state["published_at"] and state["valid_until"], "维护进度与最近清单不一致")
+    current = read(east, **WINDOW, business="join")
+    data = current["result"]
+    require(rebuilt == 4 and size == base + 4 and complete.intersection(linked) == original
+            and data["alert_stats"]["calls"] == data["alert_stats"]["incidents"] == 1
+            and data["transaction_stats"]["calls"] == data["transaction_stats"]["retries"] == 1,
+            "新事务、跨产品调用或重投导致重复计量")
+    require(read(east, version=prior["version"], **WINDOW, business="join")["result"] == prior["result"],
+            "跨片合并污染了旧版")
+    # 先过期其他版本，物理片只能剩下当前版本仍引用的编号，旧版号不能被静默替换。
+    postgres(env, """UPDATE security_platform.analysis_batches b SET valid_until=clock_timestamp()-interval '1 second'
+        FROM security_platform.analysis_domains d WHERE b.enterprise_id=d.enterprise_id AND b.domain_id=d.domain_id
+        AND b.batch_id<>d.current_batch AND b.phase='published'""")
+    watch_cleanup(env, admin, target)
+    status, raw = execute(roles["sp_reader"], f"SELECT DISTINCT batch FROM {TABLE} WHERE domain='{DOMAIN}' AND kind='m'")
+    require(status == 200 and set(raw.decode().split()) == complete, "清理后仍有孤立片或误删正在共用的片")
+    read(east, 410, version=prior["version"])
+    require(read(east, **WINDOW, business="join")["result"] == data, "清理改变了当前域的关联")
+    run(writer, *worker, "-rebuild")
+    new_ids, rebuilt, size = current_segments(env)
+    require(rebuilt == size == base + 4 and not new_ids.intersection(complete)
+            and read(east, **WINDOW, business="join")["result"] == data, "整域重建与增量分析结果不一致")
+    drop = dict(left, event_id="join-drop", alert={"native_id": left["alert"]["native_id"],
+                                                   "revision": 2, "channel": "api", "withdrawn": True})
+    submit(clients, drop)
+    run(writer, *worker)
+    require(read(east, **WINDOW, business="join")["result"]["alert_stats"]["incidents"] == 0
+            and read(east, version=current["version"], **WINDOW, business="join")["result"] == data,
+            "撤回没有取消当前关联，或改写了原版")
+    print("通过独立片复用、迟到跨片关联、精确重算件数、旧页复核、最后引用清理和全量对账", flush=True)
+
+
 def check_revoke(env, work, config, passwords, policy, clients, web, east, worker, writer, receipts, mapping_receipts):
     """撤掉一个事务来源，拒绝原版本及失效映射。重新启用并核准时也不得复活旧许可下的回执。"""
     source = next(item for item in config["sources"] if item["id"] == "net-b")
@@ -359,8 +519,10 @@ def check_revoke(env, work, config, passwords, policy, clients, web, east, worke
     require(view["incomplete"] and not any(item["source"] == "net-b" for key in ("transactions", "alerts")
                                            for item in view["result"][key]), "撤权后明细仍含旧来源")
     require(view["result"]["alert_stats"]["incidents"] == 0, "撤权后双来源门槛仍被满足")
-    require(not any(row["source"] == "net-b" or row["source"] == "edge-gw" and row["online"] > 0
-                    for row in view["inputs"]), "接收进度泄露已撤销的来源或映射")
+    require(not any(row["source"] == "net-b" or row["source"] == "edge-gw" and row["category"] == "mapping.observed"
+                    and row["online"] > 0 for row in view["inputs"]), "接收进度泄露已撤销的来源或映射")
+    require(any(row["source"] == "edge-gw" and row["category"] == "alert.observed" and row["online"] == 2
+                for row in view["inputs"]), "撤销映射端点误伤了同网关无关的独立告警")
     progress(clients, mapping_receipts[-1], 404)
     require(progress(clients, mapping_receipts[1]) == "published", "无关监听被一并移除")
     source["state"] = "active"
@@ -378,6 +540,8 @@ def check_revoke(env, work, config, passwords, policy, clients, web, east, worke
 
 def check_cleanup(env, work, admin, roles, target, worker, writer, clients, receipts, east):
     """不等待真实保留期，以本次库模拟到期。核对保全、恢复核查、解除、仅清理指定版本及查重占位。"""
+    # 恢复验收可能已经保全了其他工单。本轮只能增加和解除自己的那一份。
+    held = domain_status(env, target)["held"]
     hold = {"enterprise_id": target[1], "domain": DOMAIN, "receipt_id": receipts["A1"]["receipt_id"], "ticket": "T-1"}
     command = ("analysis-preserve", "-file")
     run(env, *command, write(work, "hold.json", dict(hold, action="hold")))
@@ -388,6 +552,9 @@ def check_cleanup(env, work, admin, roles, target, worker, writer, clients, rece
         WHERE phase='published'""")
     waiting = read(east)
     require(waiting["status"] == "pending" and waiting["pending"] > 0, "旧版到期后未提示仍需重建")
+    state = domain_status(env, target)
+    require(state["held"] == held + 1 and state["expired_originals"] >= 1 and state["published_at"] is None
+            and state["segments"] == 0 and state["cleanup_due"] > 0, "未区分保全、过期和当前清单")
     run(admin, "analysis-clean", *target)
     run(env, *command, write(work, "hold.json", dict(hold, action="verify")))
     progress(clients, receipts["A1"], 404)
@@ -396,10 +563,12 @@ def check_cleanup(env, work, admin, roles, target, worker, writer, clients, rece
     require(read(east, clock="received")["result"]["alert_stats"]["copies"] == 0, "到期受限正文仍在统计中")
     run(env, *command, write(work, "hold.json", dict(hold, action="release")))
     run(admin, "analysis-clean", *target)
+    require(domain_status(env, target)["held"] == held, "单份工单解除影响了其他保全")
     require(postgres(env, """SELECT count(*) FROM security_platform.analysis_events WHERE event_id IN ('A1','A1-copy')
         AND original IS NULL AND hold_ticket IS NULL""") == "2", "未正确保留交付身份或释放原件")
-    require(execute(roles["sp_reader"], f"SELECT uniqExact(batch) FROM {TABLE} WHERE domain='{DOMAIN}' AND kind='m'") == (200, b"1\n"),
-            "清理后仍含过期分析版本")
+    ids, _, _ = current_segments(env)
+    status, raw = execute(roles["sp_reader"], f"SELECT DISTINCT batch FROM {TABLE} WHERE domain='{DOMAIN}' AND kind='m'")
+    require(status == 200 and set(raw.decode().split()) == ids, "清理后仍含过期分析片")
     print("通过清单缺失重建、映射依据、适配器、撤权、重新授权、过期保全与分步清理核对", flush=True)
 
 
@@ -420,11 +589,12 @@ def preview_orders(env, policy, clients, writer, worker, web):
     input("请在工作台刷新，核对中位数变为 300 毫秒。按回车结束并清理试用数据 ")
 
 
-def analysis_test(env, roles, work, serve, browser, contract, recovery, capacity, preview):
-    """用四个独立来源在真实管理、机器与后台入口间交付，事务和告警始终共用同一份发布清单。"""
+def analysis_test(env, roles, work, serve, browser, contract, recovery, capacity, preview, offline):
+    """用独立来源在真实管理、机器与后台入口间交付，事务和告警始终共用同一份发布清单。"""
     policy = fixture("config")
     require(policy["rule"] == fixture("rule"), "分析示例与算法测试的规则不一致")
-    products = {"net-a": "ndr-ng", "net-b": "nta", "edge-gw": "vpp-segw", "host-east": "host-lab"}
+    products = {"net-a": "ndr-ng", "net-b": "nta", "edge-gw": "vpp-segw", "host-east": "host-lab",
+                "ips-east": "vpp-ips"}
     args = certificates(work, tuple(products))
     config, passwords = initial_config(env, work, products, capacity, preview)
     enterprise = config["enterprise_id"]
@@ -447,6 +617,10 @@ def analysis_test(env, roles, work, serve, browser, contract, recovery, capacity
             item["agreed"] or item["online"] or item["last_received_at"] for item in empty["inputs"]), "无收件时误报了分析结果")
         events = fixture("events")["events"]
         receipts = receive(clients, policy, events)
+        state = domain_status(env, target)
+        require(state["pending_deliveries"] == state["pending_changes"] == state["online"] == len(events)
+                and state["online_bytes"] > 0 and state["oldest_pending_at"] and state["batches"] == 0,
+                "首次交付积压重复计算或假报已有发布")
         view = read(east)
         require(view["status"] == "pending" and view["pending"] == len(events) and view["result"] is None, "待发布状态不正确")
         counters = {(item["source"], item["category"]): item for item in view["inputs"]}
@@ -463,11 +637,23 @@ def analysis_test(env, roles, work, serve, browser, contract, recovery, capacity
         require(progress(clients, receipts["A1"]) == "published", "未能核对发布进度")
         view = check_version(east)
         version = view["version"]
+        for bucket, seconds in (("minute", 60), ("hour", 3600), ("day", 86400)):
+            interval = read(east, **WINDOW, version=version, bucket=bucket)["result"]
+            require(interval["bucket_seconds"] == seconds and len(interval["trend"]) == 1
+                    and interval["transaction_stats"] == view["result"]["transaction_stats"]
+                    and interval["alert_stats"] == view["result"]["alert_stats"], "固定间隔错误改变了计量范围")
+            require(all(interval["trend"][0][field] == value for field, value in interval["alert_stats"].items()),
+                    "单段分组未按调用和事件去重")
+        read(east, 400, bucket="day")
+        read(east, 400, bucket="minute", **{"from": WINDOW["from"], "to": "2026-12-20T10:00:00.001Z"})
         # 仅选中最后一个渠道送到的副本，不得重复计算由首件代表的独立告警。
         copied = read(east, clock="received", version=version,
                       **{"from": receipts["A1-copy"]["received_at"], "to": "2100-01-01T00:00:00Z"})["result"]
         require((copied["alert_stats"]["deliveries"], copied["alert_stats"]["copies"],
                  copied["alert_stats"]["findings"], copied["alerts"]) == (1, 1, 0, []), "跨时段渠道副本归属不正确")
+        require(len(copied["trend"]) == 1 and copied["trend"][0]["copies"] == 1
+                and copied["trend"][0]["alerts"] == copied["trend"][0]["findings"] == 0,
+                "仅副本占用的时段被丢失，或误计成新告警")
         check_access(east, reviewer, version)
         check_operations(east, reviewer, version)
         run(writer, *worker)
@@ -475,11 +661,16 @@ def analysis_test(env, roles, work, serve, browser, contract, recovery, capacity
         if browser:
             subprocess.run(["node", "scripts/analysis.cjs"], cwd=ROOT, check=True, timeout=180,
                            input=json.dumps({"port": web, "enterprise": enterprise, "passwords": passwords}).encode())
-        submit(clients, fixture("late")["events"][0])
+        if recovery:
+            from analysis_recovery import verify_restart
+            late = verify_restart(env, offline, target, worker, writer, east, clients, version)
+        else:
+            late = submit(clients, fixture("late")["events"][0])
         require(read(east)["status"] == "delayed", "缺少补件后待更新提示")
         run(writer, *worker)
         updated = check_version(east, updated=True)
-        require(updated["version"] != version, "补件未产生新版本")
+        require(updated["version"] != version and progress(clients, late) == "published",
+                "补件未产生新版本或回执未能查到相同的发布结果")
         check_version(east, version=version)
         print("通过四笔来源事务、三笔调用、迟到补件、独立告警、原版复核和分权限下载核对", flush=True)
         if recovery:
@@ -490,16 +681,23 @@ def analysis_test(env, roles, work, serve, browser, contract, recovery, capacity
         check_adapter(clients, east, worker, writer)
         check_identity(clients)
         check_revisions(env, clients, east, worker, writer)
+        check_incremental(env, clients, east, admin, target, worker, writer, roles)
         if capacity:
             from analysis_capacity import measure
             measure(env, roles, clients, east, reviewer, worker, writer)
+        from analysis_sync_check import check_sync
+        check_sync(env, work, port, policy, clients, east, worker, writer, contract)
+        if browser:
+            subprocess.run(["node", "scripts/analysis.cjs"], cwd=ROOT, check=True, timeout=120,
+                           input=json.dumps({"port": web, "enterprise": enterprise, "passwords": passwords, "syncOnly": True}).encode())
         east = check_revoke(env, work, config, passwords, policy, clients, web, east, worker, writer, receipts, mapping_receipts)
         check_cleanup(env, work, admin, roles, target, worker, writer, clients, receipts, east)
         if recovery:
             verify_restore(env, roles, work, recovery, config, passwords, hold, serve, args, worker, target, east)
 
 
-def verify_analysis(env, serve, browser, capacity, race, check_contract, recovery=None, test_storage=False, preview=False):
+def verify_analysis(env, serve, browser, capacity, race, check_contract, recovery=None, test_storage=False, preview=False,
+                    benchmark=None):
     """仅使用指定二进制临时启动分析库，不连接外部数据库。验证后释放证书、临时实例和数据目录。"""
     binary = os.environ.get("SP_TEST_CLICKHOUSE_BIN", ROOT / "build/clickhouse/clickhouse")
     contract = None
@@ -507,7 +705,7 @@ def verify_analysis(env, serve, browser, capacity, race, check_contract, recover
         from contract import Contract
         contract = Contract("analysis-openapi.json")
     run(env, "migrate")
-    with clickhouse(binary) as roles, tempfile.TemporaryDirectory(prefix="sp-analysis-", dir="/tmp") as directory:
+    with clickhouse(binary) as (roles, offline), tempfile.TemporaryDirectory(prefix="sp-analysis-", dir="/tmp") as directory:
         status, raw = execute(roles["sp_reader"], "SELECT version()")
         require(status == 200, "无法核对验收实例版本")
         print("分析实库版本", raw.decode().strip(), flush=True)
@@ -522,8 +720,17 @@ def verify_analysis(env, serve, browser, capacity, race, check_contract, recover
             subprocess.run([*command, "./internal/analysisdb"], env=test_env, check=True, timeout=150, cwd=ROOT)
         if capacity:
             # 容量观测不加载竞态检测器。只与同配置、同负载和同测量轮次的结果对照。
-            subprocess.run(["go", "test", "-run", "^$", "-bench", "^BenchmarkClickHouseQuery$", "-benchtime=3x",
+            require(benchmark, "缺少增量基准专用临时库")
+            run(dict(env, SP_DATABASE_URL=benchmark), "migrate")
+            subprocess.run(["go", "test", "-run", "^$", "-bench", "^BenchmarkClickHouse(Query|Segments|AlertBuckets)$", "-benchtime=3x",
                             "-count=1", "./internal/analysisdb"], cwd=ROOT, env=test_env, check=True, timeout=180)
-        analysis_test(env, roles, Path(directory), serve, browser, contract, recovery, capacity, preview)
+            subprocess.run(["go", "test", "-run", "^$", "-bench", "^BenchmarkIncrementalPublication$", "-benchtime=3x",
+                            "-count=1", "./internal/analysis"], cwd=ROOT,
+                           env=dict(test_env, SP_TEST_DATABASE_URL=benchmark), check=True, timeout=180)
+            # 用连续发布跨越批次上限，另用内存样本核对映射与成案叠加时的整版字节预算。
+            subprocess.run(["go", "test", "-run", "^$", "-bench", "^Benchmark(IncrementalRetention|MappingPayloadLimit)$", "-benchtime=1x",
+                            "-count=1", "./internal/analysis"], cwd=ROOT,
+                           env=dict(test_env, SP_TEST_DATABASE_URL=benchmark), check=True, timeout=180)
+        analysis_test(env, roles, Path(directory), serve, browser, contract, recovery, capacity, preview, offline)
         if contract is not None:
             contract.finish()

@@ -132,10 +132,11 @@
 | 入口 | 当前行为 |
 | --- | --- |
 | `PUT /integration/v2/capabilities` | 双向证书绑定产品实例。`policy_revision` 对应本域分析规则修订，`sensor` 表示观察点。产品版本、类别和只读模式必须相符 |
-| `POST /integration/v2/events` | 新件返回 201 和首次回执，相同交付号及字节重试返回 200。与任一收件版本的已有身份冲突返回 409，过期或关闭的生产周期返回 410 |
+| `POST /integration/v2/events` | 新件返回 201 和首次回执，同号同字节重试返回 200。已有身份冲突返回 409，过期或关闭的生产周期返回 410。[同步器](../ANALYSIS_SYNC.md)必须携带 `X-SP-Policy-Revision` 表明协商的修订，手工提交可省略。格式错误返回 422，修订不符时停发并核对许可 |
+| `PUT /integration/v2/sync-status` | 附完整声明和本轮计数、末页标志、固定缺口原因及递增 `sequence`。同号同内容返回首次接收时刻，旧序号或同号异文返回 409。按当前声明和观察点保留最新一轮，不接收原文、凭据或游标 |
 | `GET /integration/v2/receipts/{receipt}` | 仅原来源在许可和保留期内查询。`stored` 表示已受理。`processing` 分别报告已核验、当前版已发布、已替换、撤回、映射超限或分析使用已截止 |
-| `GET /api/v1/analysis` | 人员选择一个获准的 `domain`。`version` 固定分析结果，翻至第二页或按 `export` 下载时必填。`inputs` 是当前收件进度，不随分析版本冻结，下载时省略 |
-| `GET /api/v1/analysis/operations` | 按域、读版本及 `alert_id` 核实已登记的事件与工单。台账核对时刻另列，缺失或冲突时不给出处置结论 |
+| `GET /api/v1/analysis` | 人员选择一个获准的 `domain`。`bucket` 可自动或按分、时、日查看趋势，指定粒度时须给起止时间，最多 120 段。翻至第二页或按 `export` 下载时须给 `version` 固定分析结果。`export_scope=all` 按筛选下载一个类别，不能带分页参数，超过 1000 条或 16 MiB 返回 413。`inputs` 为当前收件及同步进度，下载时省略 |
+| `GET /api/v1/analysis/operations` | 按域、读版本及 `alert_id` 核实已登记的事件与工单。台账核对时刻另列，缺失或冲突时不给出处置结论。另查历史台账需要 `inventory.read`，按发生时刻和资料已知时刻区分两次结果 |
 
 以下条件用于核实目标产品能否接入，超出当前字段的部分须另行适配。
 

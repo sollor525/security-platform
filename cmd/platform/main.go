@@ -27,7 +27,7 @@ import (
 	"github.com/sollor525/security-platform/internal/storage"
 )
 
-const usage = "用法：platform migrate | check | configure 文件 | import 类型 文件 | retention -file 文件 | recovery [-file 文件] | regional-configure -file 文件 | regional-import -enterprise 企业 -source 来源 -file 文件 | serve [-listen 地址] [-web 目录] | integration -listen 地址 -ca 文件 -cert 文件 -key 文件 | worker [-once] | analysis-configure -file 文件 | analysis-init | analysis-worker -enterprise 企业 -domain 域 [-once [-rebuild]] | analysis-preserve -file 文件 | analysis-clean -enterprise 企业 -domain 域"
+const usage = "用法：platform migrate | check | configure 文件 | import 类型 文件 | retention -file 文件 | recovery [-file 文件] | regional-configure -file 文件 | regional-import -enterprise 企业 -source 来源 -file 文件 | serve [-listen 地址] [-web 目录] | integration -listen 地址 -ca 文件 -cert 文件 -key 文件 | worker [-once] | analysis-configure -file 文件 | analysis-init | analysis-worker -enterprise 企业 -domain 域 [-once [-rebuild]] | analysis-preserve -file 文件 | analysis-clean -enterprise 企业 -domain 域 [-watch] | analysis-status -enterprise 企业 -domain 域"
 
 // main 将终止信号传给运行中的操作。失败时仅打印已经去除连接信息的错误。
 func main() {
@@ -46,10 +46,11 @@ type options struct {
 	web                string         // 管理页面的构建目录。
 	cert, key, ca      string         // 接入服务的证书、私钥和可信客户端签发机构文件。
 	kind, file         string         // 导入类别及本地资料路径。
-	enterprise, source string         // 区域导入只接受受信命令行声明的企业和来源，不能在采样中指定。
+	enterprise, source string         // 命令行固定所属企业，区域导入另需指定来源。
 	once               bool           // 后台处理一批已提交任务后退出。
 	domain             string         // 分析进程只操作显式指定的一域。
 	rebuild            bool           // 仅允许人工单次重建已发布结果。
+	watch              bool           // 独立维护进程每分钟检查一次到期资料。
 }
 
 // parseOptions 先检查命令参数，防止无效地址引起意外的网络或数据库访问。
@@ -77,12 +78,14 @@ func parseOptions(args []string) (options, error) {
 		return o, nil
 	case "recovery":
 		flags.StringVar(&o.file, "file", "", "核对后提交的恢复指令，省略时只读清单")
-	case "analysis-worker", "analysis-clean":
+	case "analysis-worker", "analysis-clean", "analysis-status":
 		flags.StringVar(&o.enterprise, "enterprise", "", "企业编号")
 		flags.StringVar(&o.domain, "domain", "", "单个观察域")
 		if o.command == "analysis-worker" {
 			flags.BoolVar(&o.once, "once", false, "检查或发布一批后退出")
 			flags.BoolVar(&o.rebuild, "rebuild", false, "从仍有效的原件重建本域分析，限 -once")
+		} else if o.command == "analysis-clean" {
+			flags.BoolVar(&o.watch, "watch", false, "每分钟检查到期资料，失败时退出")
 		}
 	case "regional-configure", "regional-import", "retention", "analysis-configure", "analysis-preserve":
 		flags.StringVar(&o.file, "file", "", "本地指令或批次文件")
@@ -108,7 +111,7 @@ func parseOptions(args []string) (options, error) {
 	}
 	if flags.NArg() != 0 ||
 		((o.command == "retention" || strings.HasPrefix(o.command, "regional-") || o.command == "analysis-configure" || o.command == "analysis-preserve") && strings.TrimSpace(o.file) == "") ||
-		((o.command == "analysis-worker" || o.command == "analysis-clean") && (strings.TrimSpace(o.enterprise) == "" || strings.TrimSpace(o.domain) == "" || o.rebuild && !o.once)) ||
+		((o.command == "analysis-worker" || o.command == "analysis-clean" || o.command == "analysis-status") && (strings.TrimSpace(o.enterprise) == "" || strings.TrimSpace(o.domain) == "" || o.rebuild && !o.once)) ||
 		(o.command == "regional-import" && (o.enterprise == "" || o.source == "")) || (o.command == "serve" && strings.TrimSpace(o.web) == "") ||
 		(o.command == "integration" && (o.cert == "" || o.key == "" || o.ca == "")) {
 		return o, errors.New(usage)
@@ -159,6 +162,8 @@ func run(ctx context.Context, args []string, dsn string) error {
 	case "check":
 		log.Print("数据库连接及结构检查通过")
 		return nil
+	case "analysis-status":
+		return analysisStatus(ctx, pool, o)
 	case "serve", "analysis-init", "analysis-worker", "analysis-clean":
 		return runWithAnalysis(ctx, pool, o)
 	case "integration":

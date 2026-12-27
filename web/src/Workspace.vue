@@ -233,7 +233,7 @@ onBeforeUnmount(unsubscribe)
                 <Overview v-if="page === 'overview'" :domain="domain" :refresh="refresh" :scope="scope" @open="open" />
                 <ProductSources v-if="page === 'sources'" :domain="domain" :refresh="refresh" />
                 <Analysis v-if="page === 'transactions' || page === 'alerts'" :key="page" :section="page"
-                    :scope="scope" :domain="domain" :refresh="refresh" :invalid="invalidAnalysis" :offline="connection === 'offline'" />
+                    :scope="scope" :domain="domain" :refresh="refresh" :invalid="invalidAnalysis" :offline="connection === 'offline'" @operation="open" />
                 <Reports v-if="page === 'reports'" :scope="scope" :domain="domain" :refresh="refresh" :shares="shares" />
                 <Assets v-if="page === 'assets'" :scope="scope" :domain="domain" :selected="selected" :refresh="refresh" @topology="open('topology', $event)" @operation="open('incidents', $event)" />
                 <Topology v-if="page === 'topology'" :scope="scope" :domain="domain" :selected="selected" :refresh="refresh"

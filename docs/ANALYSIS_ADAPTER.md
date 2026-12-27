@@ -1,8 +1,8 @@
 # NDR-NG 脱敏摘要离线转换
 
-`analysis-adapter` 从标准输入读取一页已获准的资料，生成与[分析样例](../examples/analysis/events.json)结构一致的 `2.0` 事件。工具不联网，不打开证据对象，不读取产品账号，也不向平台提交数据。平台仍需执行[来源协商与授权](analysis-openapi.json)，逐件确认接收结果。
+`analysis-adapter` 从标准输入读取一页已获准的资料，生成与[分析样例](../examples/analysis/events.json)结构一致的 `2.0` 事件。此离线模式不联网（在线读取见[只读同步](ANALYSIS_SYNC.md)），不打开证据对象，不读取产品账号，也不向平台提交数据。平台仍需执行[来源协商与授权](analysis-openapi.json)，逐件确认接收结果。
 
-依据为相邻 `ndr-ng` 仓库 `c582f7a` 的 `doc/modules/transactions-evidence.md`、`doc/protocols/management-openapi.yaml` 及管理端事务、签名和历史告警结构。当前只核对了 HTTP/1.x 直接观察和签名告警的合成分页。真实导出、跨产品单次尝试号、断点续传和撤权联验仍需在目标版本另行验证。
+依据为相邻 `ndr-ng` 仓库 `c582f7a` 的 `doc/modules/transactions-evidence.md`、`doc/protocols/management-openapi.yaml` 及管理端事务、签名和历史告警结构。此模式用 HTTP/1.x 直接观察和签名告警的合成分页核对转换。管理程序的隔离试验和断点续读见[同步记录](ANALYSIS_SYNC.md#隔离核对-ndr-ng-管理程序)。现场导出、跨产品单次尝试号和生产撤权联验仍待核实。
 
 ## 本地复现
 

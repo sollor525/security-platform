@@ -4,7 +4,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { chromium } = require('playwright')
 
-const { port, enterprise, passwords } = JSON.parse(fs.readFileSync(0, 'utf8'))
+const { port, enterprise, passwords, syncOnly } = JSON.parse(fs.readFileSync(0, 'utf8'))
 assert(Number.isInteger(port) && port > 0 && port < 65536)
 const origin = 'http://127.0.0.1:' + port
 const failures = []
@@ -25,6 +25,8 @@ async function inspect(page, name) {
         const dialog = document.querySelector('dialog[open]')
         return document.documentElement.scrollWidth <= innerWidth + 1 && (!dialog || dialog.scrollWidth <= dialog.clientWidth + 1)
     }), '分析内容溢出 ' + name)
+    assert.equal(new URL(page.url()).origin, origin)
+    assert.equal(await page.locator('vite-error-overlay, webpack-dev-server-client-overlay').count(), 0)
     const directory = process.env.SP_SCREENSHOTS
     if (!directory) return
     assert.equal(await page.locator('input[type=password]').count(), 0)
@@ -127,8 +129,26 @@ async function currentOperations(page, version, matched) {
     return incident
 }
 
+// 窄屏逐项显示六列的名称与内容。即使单个编号很长，也不能把状态、等级和判断推到屏幕外。
+async function mobileRecords(page, panel, name) {
+    const box = panel.locator('.records .table-box')
+    const row = box.getByRole('row').filter({ has: page.getByRole('button') }).first()
+    await row.scrollIntoViewIfNeeded()
+    assert.equal(await row.getByRole('cell').count(), 6)
+    const visible = await box.evaluate(element => {
+        const labels = Array.from(element.querySelectorAll('th'), cell => cell.textContent.trim())
+        return element.scrollWidth <= element.clientWidth + 1 && labels.length === 6 &&
+            Array.from(element.querySelectorAll('tbody tr')).every(line =>
+                Array.from(line.cells).every((cell, i) => cell.dataset.label === labels[i] &&
+                    getComputedStyle(cell, '::before').content !== 'none' && cell.scrollWidth <= cell.clientWidth + 1))
+    })
+    assert(visible, '窄屏表格有隐藏列、缺少字段名或内容无法换行 ' + name)
+    await inspect(page, 'mobile-analysis-rows-' + name)
+}
+
 // 由告警和事务彼此返回。两份独立告警应能核对同一运营事件，切换时必须清空旧核对。
 async function linked(page, panel, start, mobile, version) {
+    if (mobile) await mobileRecords(page, panel, start)
     await panel.getByRole('row').filter({ hasText: start }).getByRole('button').click()
     const dialog = page.getByRole('dialog')
     await dialog.getByText('相关告警', { exact: true }).waitFor()
@@ -140,9 +160,11 @@ async function linked(page, panel, start, mobile, version) {
     if (start === 'A1') {
         operation = await currentOperations(page, version, true)
         await inspect(page, mobile ? 'mobile-analysis-operations' : 'analysis-operations')
+        await require('./analysis_inventory.cjs')(page, mobile, inspect)
         if (!mobile) {
             await dialog.getByRole('button', { name: /point-b A2/ }).click()
             assert.equal(await dialog.getByText('运营台账核对时间', { exact: false }).count(), 0)
+            assert.equal(await dialog.getByRole('region', { name: '历史资产核对' }).count(), 0)
             assert.deepEqual(await currentOperations(page, version, true), operation)
         }
     }
@@ -230,6 +252,86 @@ async function expireView(page, panel, queries) {
     assert.equal(latest.get('to'), '2026-12-20T08:01:00.000Z')
 }
 
+// 固定间隔的上下限在界面和接口各自核对。改变显示粒度不能改变请求量或冻结的版本。
+async function fixedBuckets(page, panel, queries, mobile) {
+    const interval = field(panel, '趋势间隔')
+    await interval.selectOption('minute')
+    await button(panel, '查询').click()
+    await panel.getByText('选择固定趋势间隔时，请填写起始和结束时间。').waitFor()
+    await field(panel, '起始时间').fill('2026-12-20T16:00')
+    await field(panel, '结束时间（不含）').fill('2026-12-20T18:01')
+    await button(panel, '查询').click()
+    await panel.getByText(/最多显示 120 个时段/).waitFor()
+    await field(panel, '结束时间（不含）').fill('2026-12-20T16:02')
+    let version
+    for (const [id, label] of [['minute', '每分钟'], ['hour', '每小时'], ['day', '每天']]) {
+        await interval.selectOption(id)
+        await button(panel, '查询').click()
+        await panel.locator('.legend small').filter({ hasText: label }).waitFor()
+        await totals(panel, ['3', '3', '50%', '120 毫秒', '480 毫秒'])
+        const query = queries.at(-1)
+        assert.equal(query.get('bucket'), id)
+        assert(query.get('version'))
+        version ??= query.get('version')
+        assert.equal(query.get('version'), version)
+        if (id === 'minute') {
+            assert.equal(await panel.locator('.timeline').first().evaluate(node => getComputedStyle(node).gridTemplateColumns.split(' ').length),
+                2, '末尾没有资料的时段被挤掉')
+            await inspect(page, mobile ? 'mobile-analysis-minute' : 'analysis-minute')
+        }
+    }
+    // 自然日可能覆盖查询区间之外的时刻，点击柱形只取两者交集。
+    await panel.getByRole('button', { name: /筛选时段/ }).first().click()
+    await button(panel, '返回原范围').waitFor()
+    assert.equal(queries.at(-1).get('from'), '2026-12-20T08:00:00.000Z')
+    assert.equal(queries.at(-1).get('to'), '2026-12-20T08:02:00.000Z')
+    await button(panel, '重置').click()
+    await panel.getByRole('table').waitFor()
+    assert.equal(await field(panel, '趋势间隔').inputValue(), '')
+}
+
+// 同一观察点即便交付多类资料也只显示一次本轮结果。两种产品的覆盖限制必须可见。
+async function syncProgress(page, mobile, queries) {
+    const panel = await navigate(page, '告警分析')
+    await panel.getByText('部分来源的历史或可用字段有限，请查看来源接收情况。').waitFor()
+    await button(panel, '来源接收情况').click()
+    const state = panel.getByRole('region', { name: '最近一次只读同步' })
+    await state.getByText('net-b / stream-b', { exact: true }).waitFor()
+    assert.equal(await state.getByRole('article').count(), 2)
+    assert.equal(await state.getByText('本轮已读完', { exact: true }).count(), 2)
+    await state.getByText(/缺少原生告警号，仅作线索/).waitFor()
+    await state.getByText(/事务覆盖范围未知/).waitFor()
+    await state.scrollIntoViewIfNeeded()
+    await inspect(page, mobile ? 'mobile-analysis-sync' : 'analysis-sync')
+    await button(panel, '来源接收情况').click()
+    assert.equal(await state.count(), 0)
+    // 从第二页下载全部核对结果。文件只涉及当前类别，页号和每页上限不得被当成筛选条件。
+    await field(panel, '时间口径').selectOption('received')
+    await button(panel, '查询').click()
+    await panel.getByRole('table').waitFor()
+    await field(panel, '每页条数').selectOption('10')
+    await button(panel, '下一页').click()
+    await panel.locator('footer').getByText(/第 2 \//).waitFor()
+    const version = queries.at(-1).get('version')
+    const all = panel.getByRole('button', { name: /导出全部 \d+ 条/ })
+    const count = Number((await all.textContent()).match(/\d+/)[0])
+    assert(count > 10)
+    if (mobile) await mobileRecords(page, panel, 'export')
+    await all.scrollIntoViewIfNeeded()
+    await inspect(page, mobile ? 'mobile-analysis-export' : 'analysis-export')
+    const [file] = await Promise.all([page.waitForEvent('download'), all.click()])
+    const data = JSON.parse(fs.readFileSync(await file.path(), 'utf8'))
+    assert.equal(file.suggestedFilename(), '告警分析-全部' + count + '条.json')
+    assert.equal(data.version, version)
+    assert.equal(data.query.export_scope, 'all')
+    assert.equal(data.query.clock, 'received')
+    assert.equal(data.inputs, undefined)
+    assert.deepEqual(data.result.transactions, [])
+    assert.equal(new Set(data.result.alerts.map(item => item.id)).size, count)
+    assert.equal(data.result.alerts.length, count)
+    for (const key of ['tx_page', 'alert_page', 'limit']) assert(!queries.at(-1).has(key))
+}
+
 // 同一版先查完整一分钟，再按时段和状态缩小范围，最后检查空集与失效重查。
 async function transactions(page, queries, mobile) {
     const panel = await navigate(page, '事务分析')
@@ -238,6 +340,7 @@ async function transactions(page, queries, mobile) {
     await inspect(page, mobile ? 'mobile-analysis-transactions' : 'analysis-transactions')
     await inputProgress(page, panel)
     await linked(page, panel, 'T2', mobile)
+    await fixedBuckets(page, panel, queries, mobile)
     if (mobile) return
     await field(panel, '起始时间').fill('2026-12-20T16:00')
     await button(panel, '查询').click()
@@ -281,6 +384,22 @@ async function transactions(page, queries, mobile) {
 async function alerts(page, queries, mobile) {
     const panel = await navigate(page, '告警分析')
     await totals(panel, ['4', '3', '0', '1', '1'])
+    const metric = field(panel, '告警趋势指标')
+    const before = queries.length
+    for (const [id, label, count] of [['deliveries', '首次交付', 3], ['copies', '渠道副本', 1], ['retries', '同件重投', 1],
+        ['alerts', '告警明细', 3], ['clues', '待核线索', 0], ['suppressed', '已抑制', 0],
+        ['calls', '关联调用', 2], ['incidents', '关联事件', 2], ['findings', '独立告警', 3]]) {
+        await metric.selectOption(id)
+        const bars = panel.getByRole('button', { name: new RegExp('筛选时段 .*' + label) })
+        assert.equal(await bars.count(), count, '分段柱形数不符 ' + id)
+        if (!count) await panel.getByText('当前范围没有可计的' + label).waitFor()
+        if (id === 'incidents') {
+            await panel.getByText(/每段单独去重/).waitFor()
+            await metric.scrollIntoViewIfNeeded()
+            await inspect(page, mobile ? 'mobile-analysis-intervals' : 'analysis-intervals')
+        }
+    }
+    assert.equal(queries.length, before, '切换指标不应另取版本')
     await field(panel, '时间口径').selectOption('received')
     await button(panel, '查询').click()
     await panel.getByText('A4', { exact: true }).waitFor()
@@ -293,6 +412,7 @@ async function alerts(page, queries, mobile) {
     if (mobile) return
     await panel.getByRole('row').filter({ hasText: 'A3' }).getByRole('button').click()
     await currentOperations(page, version, false)
+    assert.equal(await page.getByRole('region', { name: '历史资产核对' }).count(), 0)
     await button(page.getByRole('dialog'), '返回列表').click()
     await panel.getByRole('row').filter({ hasText: 'A4' }).getByRole('button').click()
     await page.getByRole('dialog').getByText('没有已核实的调用编号', { exact: false }).waitFor()
@@ -327,6 +447,7 @@ async function reviewer(page) {
     await dialog.getByText('相关告警', { exact: true }).waitFor()
     await dialog.getByRole('button', { name: /point-b.*http-error/ }).click()
     await dialog.getByRole('heading', { name: '告警详情' }).waitFor()
+    assert.equal(await dialog.getByRole('region', { name: '历史资产核对' }).count(), 0)
     assert.equal(await dialog.getByRole('region', { name: '当前处置' }).count(), 0)
     assert.doesNotMatch(await dialog.innerText(), /\b(T2|B9|A1|A2)\b|来源原件与映射/)
     await inspect(page, 'analysis-reviewer')
@@ -370,13 +491,15 @@ async function verify(browser, account, mobile = false) {
         await field(page, '口令').fill(passwords[account])
         await button(page, '登录').click()
         await page.locator('.toolbar').waitFor()
-        if (account === 'reviewer') await reviewer(page)
+        if (syncOnly) await syncProgress(page, mobile, queries)
+        else if (account === 'reviewer') await reviewer(page)
         else {
             await transactions(page, queries, mobile)
             await alerts(page, queries, mobile)
+            await require('./analysis_route.cjs')(page, queries, mobile, { navigate, currentOperations, inspect })
         }
         assert(ready, '未收到真实订阅就绪通知')
-        assert.equal(operationRequests, account === 'reviewer' ? 0 : mobile ? 1 : 3, '出现未经点击的运营核对请求')
+        assert.equal(operationRequests, syncOnly || account === 'reviewer' ? 0 : mobile ? 2 : 4, '出现未经点击的运营核对请求')
         assert(queries.length && queries.every(q => q.get('domain') === 'east-prod'), '查询超出选定观察域')
     } finally {
         await context.close()
@@ -389,7 +512,7 @@ async function main() {
     try {
         await verify(browser, 'east-user')
         await verify(browser, 'east-user', true)
-        await verify(browser, 'reviewer')
+        if (!syncOnly) await verify(browser, 'reviewer')
         assert.deepEqual(failures, [])
     } finally {
         await browser.close()

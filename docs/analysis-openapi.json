@@ -141,7 +141,15 @@
                             }
                         }
                     }
-                }
+                },
+                "parameters": [
+                    {
+                        "name": "X-SP-Policy-Revision",
+                        "in": "header",
+                        "schema": {"type":"string","pattern":"^[1-9][0-9]{0,18}$"},
+                        "description": "只读同步器须传本轮已协商的分析修订号，最大为 9223372036854775807。重复、空值和前导零返回 422。通过当前授权核对后若修订不符，返回 409 revision_conflict，不确认收件。直接产品交付可省略，仍逐件核对当前许可。"
+                    }
+                ]
             }
         },
         "/integration/v2/receipts/{receipt}": {
@@ -187,7 +195,18 @@
                 "parameters": [
                     {"name":"domain","in":"query","required":true,"schema":{"$ref":"#/components/schemas/Alias"},"description":"拥有权限的单一观察域。"},
                     {"name":"version","in":"query","schema":{"type":"string","format":"uuid"},"description":"账号和授权修订绑定的读版本，第二页起及导出必填。"},
-                    {"name":"export","in":"query","schema":{"type":"string","enum":["transactions","alerts"]},"description":"仅下载选中类别的当前明细页及其统计。"},
+                    {
+                        "name": "export",
+                        "in": "query",
+                        "schema": {"type":"string","enum":["transactions","alerts"]},
+                        "description": "需要导出权限和当前账号的有效版本。默认只下载选中类别的当前明细页及其统计。"
+                    },
+                    {
+                        "name": "export_scope",
+                        "in": "query",
+                        "schema": {"type":"string","enum":["all"]},
+                        "description": "仅与 export、version 一起使用。按同一筛选和顺序导出该类全部结果，禁止传 tx_page、alert_page 或 limit。超过 1,000 行或文件超过 16 MiB 时返回 413，不提供部分下载。"
+                    },
                     {"name":"from","in":"query","schema":{"type":"string","format":"date-time"},"description":"起点，含。起止都为零时查看整版。"},
                     {"name":"to","in":"query","schema":{"type":"string","format":"date-time"},"description":"终点，不含。"},
                     {
@@ -195,6 +214,12 @@
                         "in": "query",
                         "schema": {"type":"string","enum":["observed","received"]},
                         "description": "observed 按发生时刻，received 按首次接收时刻。"
+                    },
+                    {
+                        "name": "bucket",
+                        "in": "query",
+                        "schema": {"type":"string","enum":["auto","minute","hour","day"]},
+                        "description": "默认自动选择趋势间隔。指定分钟、小时或自然日时须给完整时间范围，按 UTC 计算最多 120 段，只返回有数据的时段。"
                     },
                     {"name":"source","in":"query","schema":{"$ref":"#/components/schemas/Alias"},"description":"原始产品实例。"},
                     {"name":"sensor","in":"query","schema":{"$ref":"#/components/schemas/Alias"},"description":"观察点。"},
@@ -311,6 +336,68 @@
                         "description": "当前分析版本内的告警行编号。"
                     }
                 ]
+            }
+        },
+        "/integration/v2/sync-status": {
+            "put": {
+                "operationId": "reportAnalysisSync",
+                "summary": "上报当前观察点本轮读取情况，不改变交付回执和发布进度。",
+                "security": [{"ProductTLS":[]}],
+                "responses": {
+                    "200": {
+                        "description": "已核对的本轮状态及平台首次接收时间",
+                        "content": {
+                            "application/json": {
+                                "schema": {"$ref":"#/components/schemas/SyncStatus"},
+                                "example": {
+                                    "sequence": 1797753601000000,
+                                    "pages": 2,
+                                    "stored": 4,
+                                    "known": 0,
+                                    "pending": 0,
+                                    "done": true,
+                                    "gaps": ["ndr_transaction_coverage_unknown","ndr_alert_unknown"],
+                                    "received_at": "2026-12-20T08:00:02Z"
+                                }
+                            }
+                        }
+                    },
+                    "400": {"description":"请求格式不符","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Fault"}}}},
+                    "401": {"description":"机器身份失效","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Fault"}}}},
+                    "403": {"description":"许可、协商或来源不符","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Fault"}}}},
+                    "409": {"description":"冲突的交付或修订","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Fault"}}}},
+                    "413": {"description":"正文超限","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Fault"}}}},
+                    "415": {"description":"需要未压缩的 JSON","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Fault"}}}},
+                    "422": {"description":"字段或类别无效","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Fault"}}}},
+                    "503": {"description":"受理结果待核实","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Fault"}}}}
+                },
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {"$ref":"#/components/schemas/SyncReport"},
+                            "example": {
+                                "schema_version": "2.0",
+                                "product": "ndr-ng",
+                                "product_version": "sample-1",
+                                "instance_id": "net-a",
+                                "domain": "east-prod",
+                                "sensor": "point-a",
+                                "mode": "read_only",
+                                "policy_revision": 1,
+                                "categories": ["transaction.observed","alert.observed"],
+                                "sequence": 1797753601000000,
+                                "pages": 2,
+                                "stored": 4,
+                                "known": 0,
+                                "pending": 0,
+                                "done": true,
+                                "gaps": ["ndr_transaction_coverage_unknown","ndr_alert_unknown"]
+                            }
+                        }
+                    }
+                },
+                "description": "每份最多 4096 字节且不超过已协商额度。相同序号和内容返回原确认，旧序号、同号异文或修订冲突时拒绝。"
             }
         }
     },
@@ -792,12 +879,20 @@
             "Bucket": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["start","requests","errors","findings"],
+                "required": ["start","requests","errors","findings","deliveries","retries","copies","alerts","clues","suppressed","calls","incidents"],
                 "properties": {
                     "start": {"type":"string","format":"date-time","description":"该段起点，世界时。"},
                     "requests": {"type":"integer","description":"主观察点请求数。"},
                     "errors": {"type":"integer","description":"主观察点 5xx 数。"},
-                    "findings": {"type":"integer","description":"独立告警数。"}
+                    "findings": {"type":"integer","description":"独立告警数。"},
+                    "deliveries": {"type":"integer","minimum":0,"description":"本段首次受理的各份告警原件。发生时间口径归原告警，接收口径各按原件首次接收时刻。"},
+                    "retries": {"type":"integer","minimum":0,"description":"同件告警重投次数，按原件归段。"},
+                    "copies": {"type":"integer","minimum":0,"description":"本段已核实的其他通道告警副本数。"},
+                    "alerts": {"type":"integer","minimum":0,"description":"本段告警明细行数，按首份交付或发生时间归段。"},
+                    "clues": {"type":"integer","minimum":0,"description":"本段存在资料缺口的告警，可与独立告警重合。"},
+                    "suppressed": {"type":"integer","minimum":0,"description":"本段已抑制的告警数。"},
+                    "calls": {"type":"integer","minimum":0,"description":"本段告警关联的调用数。段内去重，跨段不可累加。"},
+                    "incidents": {"type":"integer","minimum":0,"description":"本段告警关联的分析事件数。段内去重，跨段不可累加。"}
                 }
             },
             "Result": {
@@ -807,8 +902,18 @@
                 "properties": {
                     "transaction_stats": {"$ref":"#/components/schemas/TransactionStats","description":"事务全量统计。"},
                     "alert_stats": {"$ref":"#/components/schemas/AlertStats","description":"告警全量统计。"},
-                    "transactions": {"type":"array","items":{"$ref":"#/components/schemas/TransactionRow"},"description":"事务明细当前页。"},
-                    "alerts": {"type":"array","items":{"$ref":"#/components/schemas/AlertRow"},"description":"告警明细当前页。"},
+                    "transactions": {
+                        "type": "array",
+                        "items": {"$ref":"#/components/schemas/TransactionRow"},
+                        "description": "事务明细当前页，最多 100 条。整份导出本类时最多 1,000 条，导出另一类时为空数组。",
+                        "maxItems": 1000
+                    },
+                    "alerts": {
+                        "type": "array",
+                        "items": {"$ref":"#/components/schemas/AlertRow"},
+                        "description": "告警明细当前页，最多 100 条。整份导出本类时最多 1,000 条，导出另一类时为空数组。",
+                        "maxItems": 1000
+                    },
                     "bucket_seconds": {"type":"integer","description":"每个时段的秒数。"},
                     "trend": {"type":"array","items":{"$ref":"#/components/schemas/Bucket"},"description":"按选定时刻划分的趋势。"},
                     "services": {"type":"array","items":{"$ref":"#/components/schemas/Group"},"description":"主观察点请求的服务排行。"},
@@ -824,7 +929,7 @@
                 "additionalProperties": false,
                 "required": ["mapping_limited","rule_revision","domain","status","version","published_at","as_of","checked_at","valid_until","primary_source","primary_sensor","pending","incomplete","categories","result"],
                 "properties": {
-                    "mapping_limited": {"type":"boolean","description":"映射引用超出单笔或整版上限，本版未采用任何显式映射。"},
+                    "mapping_limited": {"type":"boolean","description":"映射数量、展开字节或包含映射的整版明细超限，本版未采用任何显式映射。"},
                     "rule_revision": {"type":"integer","description":"参与统计的管理规则修订，未启用时为零。"},
                     "query": {"type":"object","additionalProperties":{"type":"string"},"description":"导出保留本次明确指定的查询条件，不含会话身份。"},
                     "domain": {"type":"string","description":"本次唯一的观察域。"},
@@ -941,7 +1046,71 @@
                     "agreed": {"type":"boolean"},
                     "last_received_at": {"type":["string","null"],"format":"date-time"},
                     "online": {"type":"integer","minimum":0},
-                    "pending": {"type":"integer","minimum":0}
+                    "pending": {"type":"integer","minimum":0},
+                    "sync": {"$ref":"#/components/schemas/SyncStatus","description":"本观察点各类别共用同一轮进度，禁止按类别相加。当前修订尚未上报时省略。"}
+                }
+            },
+            "SyncReport": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["schema_version","product","instance_id","domain","sensor","product_version","policy_revision","categories","mode","sequence","pages","stored","known","pending","done","gaps"],
+                "properties": {
+                    "schema_version": {"const":"2.0","description":"目前分析接口只接受 2.0。"},
+                    "product": {"type":"string","enum":["ndr-ng","nta"]},
+                    "instance_id": {"$ref":"#/components/schemas/Alias","description":"认证的实例号。"},
+                    "domain": {"$ref":"#/components/schemas/Alias","description":"该份资料的观察域。"},
+                    "sensor": {"$ref":"#/components/schemas/Alias","description":"该实例内已授权的观察点。"},
+                    "product_version": {"$ref":"#/components/schemas/Alias","description":"部署方已核实的产品版本。"},
+                    "policy_revision": {"type":"integer","minimum":1,"format":"int64","description":"正整数，当前分析设置修订。"},
+                    "categories": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 2,
+                        "uniqueItems": true,
+                        "items": {"type":"string","enum":["transaction.observed","alert.observed"]}
+                    },
+                    "mode": {"const":"read_only","description":"只允许 read_only。"},
+                    "sequence": {"type":"integer","minimum":1,"maximum":9007199254740991,"description":"同一观察点和规则修订内递增，重发时保持不变。"},
+                    "pages": {"type":"integer","minimum":0,"maximum":1000,"description":"本轮逐件确认的完整页数。"},
+                    "stored": {"type":"integer","minimum":0,"maximum":200000,"description":"本轮取得平台持久回执的交付件数。"},
+                    "known": {"type":"integer","minimum":0,"maximum":200000,"description":"已由本地确认索引排除的重复记录。"},
+                    "pending": {"type":"integer","minimum":0,"maximum":200,"description":"当前页尚未确认的件数。"},
+                    "done": {"type":"boolean","description":"本轮是否读到末页，不能据此判断产品历史完整或平台已发布。"},
+                    "gaps": {
+                        "type": "array",
+                        "uniqueItems": true,
+                        "maxItems": 32,
+                        "items": {
+                            "type": "string",
+                            "enum": ["page_limit","sync_paused","nta_retained_history_only","nta_clues_only","nta_rule_not_approved","nta_time_unknown","ndr_transaction_coverage_unknown","ndr_indirect_observation","ndr_transport_not_approved","ndr_transaction_conflict","ndr_snapshot_expired","ndr_snapshot_changed","ndr_snapshot_reopened","ndr_alert_unknown","ndr_alert_retention_limited","ndr_non_http_signature","ndr_response_status_unsupported"]
+                        },
+                        "description": "固定的产品覆盖限制和本轮暂停原因。未完整确认的扫描缺口可跨轮次保留至末页获确认，计数仅代表本轮。"
+                    }
+                },
+                "description": "当前协商的只读范围，每个观察点上报一轮进度。NTA 仅允许告警。中断需给 sync_paused，达到页数上限需给 page_limit。"
+            },
+            "SyncStatus": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["sequence","pages","stored","known","pending","done","gaps","received_at"],
+                "properties": {
+                    "sequence": {"type":"integer","minimum":1,"maximum":9007199254740991,"description":"同一观察点和规则修订内递增，重发时保持不变。"},
+                    "pages": {"type":"integer","minimum":0,"maximum":1000,"description":"本轮逐件确认的完整页数。"},
+                    "stored": {"type":"integer","minimum":0,"maximum":200000,"description":"本轮取得平台持久回执的交付件数。"},
+                    "known": {"type":"integer","minimum":0,"maximum":200000,"description":"已由本地确认索引排除的重复记录。"},
+                    "pending": {"type":"integer","minimum":0,"maximum":200,"description":"当前页尚未确认的件数。"},
+                    "done": {"type":"boolean","description":"本轮是否读到末页，不能据此判断产品历史完整或平台已发布。"},
+                    "gaps": {
+                        "type": "array",
+                        "uniqueItems": true,
+                        "maxItems": 32,
+                        "items": {
+                            "type": "string",
+                            "enum": ["page_limit","sync_paused","nta_retained_history_only","nta_clues_only","nta_rule_not_approved","nta_time_unknown","ndr_transaction_coverage_unknown","ndr_indirect_observation","ndr_transport_not_approved","ndr_transaction_conflict","ndr_snapshot_expired","ndr_snapshot_changed","ndr_snapshot_reopened","ndr_alert_unknown","ndr_alert_retention_limited","ndr_non_http_signature","ndr_response_status_unsupported"]
+                        },
+                        "description": "固定的产品覆盖限制和本轮暂停原因。未完整确认的扫描缺口可跨轮次保留至末页获确认，计数仅代表本轮。"
+                    },
+                    "received_at": {"type":"string","format":"date-time","description":"平台首次接受该序号的时间，原样重发不刷新。"}
                 }
             }
         }

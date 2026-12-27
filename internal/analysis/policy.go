@@ -161,10 +161,15 @@ func Configure(ctx context.Context, pool *pgxpool.Pool, c Config) error {
             (enterprise_id,domain_id,revision,settings) VALUES($1,$2,$3,$4)`, c.EnterpriseID, c.Domain, c.Rule.Revision, p); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO security_platform.analysis_domains AS d (enterprise_id,domain_id,revision)
+		if _, err = tx.Exec(ctx, `INSERT INTO security_platform.analysis_domains AS d (enterprise_id,domain_id,revision)
             VALUES($1,$2,$3) ON CONFLICT (enterprise_id,domain_id) DO UPDATE SET
             revision=EXCLUDED.revision,position=d.position+1,published=0,current_batch=NULL,lease=NULL,lease_until=NULL`,
-			c.EnterpriseID, c.Domain, c.Rule.Revision)
+			c.EnterpriseID, c.Domain, c.Rule.Revision); err != nil {
+			return err
+		}
+		// 先锁定域再清空旧依赖，与发布和过期清理顺序一致。新规则不得继承旧的分组。
+		_, err = tx.Exec(ctx, `DELETE FROM security_platform.analysis_dependencies
+            WHERE enterprise_id=$1 AND domain_id=$2`, c.EnterpriseID, c.Domain)
 		return err
 	})
 }
@@ -249,8 +254,18 @@ func (v visibility) unchanged(ctx context.Context, tx pgx.Tx) error {
 	if err != nil {
 		return err
 	}
-	if !now.Enabled || !bytes.Equal(v.Hash, now.Hash) || now.Until != nil && !time.Now().Before(*now.Until) {
+	if !now.Enabled || !bytes.Equal(v.Hash, now.Hash) {
 		return access.ErrForbidden
+	}
+	// 来源到期由管理库判定，复核多项许可时可能恰好跨过最早的截止时刻。
+	if now.Until != nil {
+		var active bool
+		if err := tx.QueryRow(ctx, `SELECT clock_timestamp()<$1::timestamptz`, now.Until).Scan(&active); err != nil {
+			return err
+		}
+		if !active {
+			return access.ErrForbidden
+		}
 	}
 	return nil
 }

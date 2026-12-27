@@ -18,6 +18,10 @@ const props = defineProps<{
     invalid: number  // 订阅发现授权、来源或资料失效，原快照必须立即清除。
     offline: boolean // 未能复核订阅期间不能查询或下载。
 }>()
+// 仅转交当前处置核对明确返回的台账编号，打开目标页后由工作台重新核实权限。
+const emit = defineEmits<{
+    operation: [section: 'incidents' | 'cases', id: string] // 已匹配的运营事件或工单。
+}>()
 const transaction = props.section === 'transactions'
 const evidence = props.scope.permissions.includes('analysis.evidence')
 const canCheckOperations = evidence && props.scope.permissions.includes('incidents.read') && !props.scope.restricted
@@ -44,6 +48,13 @@ const inputs = computed(() => {
     const data = snapshot.value
     if (!data || !['pending', 'empty', 'delayed', 'ready', 'unavailable'].includes(data.status)) return
     return data.inputs?.length ? data.inputs : undefined
+})
+// 即使来源面板收起，也明确提示当前结果可能存在持续读取缺口。
+const syncMessage = computed(() => {
+    if (inputs.value?.some(item => item.sync?.gaps.includes('sync_paused'))) return '有来源已暂停同步，请查看来源接收情况。'
+    if (inputs.value?.some(item => item.sync && !item.sync.done)) return '有来源本轮尚未读完，请查看来源接收情况。'
+    if (inputs.value?.some(item => item.sync?.gaps.length)) return '部分来源的历史或可用字段有限，请查看来源接收情况。'
+    return ''
 })
 const total = computed(() => {
     const data = result.value
@@ -111,12 +122,12 @@ function invalidate(reason: string) {
     error.value = reason
 }
 
-// 只送出用户确认过的条件。显式对比采用同一筛选范围、前一个等长时段。
+// 只送出已应用条件。前期只查等长区间的总数，省略趋势间隔，避免部分时段导致对照范围多出一段。
 function parameters(version: string, compare: boolean) {
     const params = new URLSearchParams()
     if (version) params.set('version', version)
     for (const [key, value] of Object.entries(filters.value)) {
-        if (value && key !== 'from' && key !== 'to') params.set(key, value)
+        if (value && key !== 'from' && key !== 'to' && !(compare && key === 'bucket')) params.set(key, value)
     }
     if (filters.value.from && filters.value.to) {
         params.set('from', new Date(compare ? previousStart.value : from.value).toISOString())
@@ -128,8 +139,8 @@ function parameters(version: string, compare: boolean) {
     return params
 }
 
-// 查询、对照与导出互斥。每次响应都复核范围、快照与有效期，权限失败时一并撤下原结果。
-async function request(action: 'query' | 'compare' | 'export', version = '') {
+// 查询、对照与导出互斥。整份导出只向同一冻结版本请求一个类别，不在本机拼接多个页面。
+async function request(action: 'query' | 'compare' | 'export', version = '', all = false) {
     if (props.offline || !props.domain) return
     if (action !== 'query' && (locked.value || !result.value || !version)) return
     if (action === 'query') clear()
@@ -140,6 +151,10 @@ async function request(action: 'query' | 'compare' | 'export', version = '') {
     try {
         const params = parameters(version, action === 'compare')
         if (action === 'export') params.set('export', props.section)
+        if (all) {
+            params.set('export_scope', 'all')
+            for (const key of ['tx_page', 'alert_page', 'limit']) params.delete(key)
+        }
         const { data, deadline: end } = await readAnalysis(props.domain, params, signal)
         if (signal.aborted) return
         if (!data.result || !data.categories.includes(category)) {
@@ -152,7 +167,7 @@ async function request(action: 'query' | 'compare' | 'export', version = '') {
         shorten(end)
         if (signal.aborted) return
         if (action === 'export') {
-            download(`${title}-第${page.value}页.json`, data)
+            download(all ? `${title}-全部${total.value}条.json` : `${title}-第${page.value}页.json`, data)
         } else if (action === 'compare') {
             prior.value = data.result
         } else {
@@ -164,6 +179,8 @@ async function request(action: 'query' | 'compare' | 'export', version = '') {
             expire()
         } else if (reason instanceof APIError && reason.status === 403) {
             invalidate(message(reason))
+        } else if (all && reason instanceof APIError && reason.status === 413) {
+            error.value = '整份导出已超限。请缩小筛选范围或导出当前页。'
         } else {
             error.value = message(reason)
         }
@@ -239,8 +256,9 @@ onBeforeUnmount(clear)
         <p v-if="progress" class="notice" role="status">{{ progress }}
             <span v-if="snapshot?.pending && snapshot.status !== 'limited'"> · 待处理 {{ snapshot.pending }} 项</span>
         </p>
-        <p v-if="result && snapshot?.mapping_limited" class="notice">单笔或整版映射数量超限，本版停用全部逐请求映射、连接映射和监听线索。跨产品关联仍可依据可信的同次调用尝试标识。</p>
+        <p v-if="result && snapshot?.mapping_limited" class="notice">映射数量或包含映射的明细大小超限，本版停用全部逐请求映射、连接映射和监听线索。跨产品关联仍可依据可信的同次调用尝试标识。</p>
         <p v-else-if="result && snapshot?.incomplete" class="notice">部分来源缺少可核实的资料，统计只覆盖已接入的记录。</p>
+        <p v-if="syncMessage && !inputsOpen" class="notice">{{ syncMessage }}</p>
         <AnalysisInputs v-if="inputsOpen && inputs && snapshot" :rows="inputs" :checked-at="snapshot.checked_at" />
         <AnalysisFilters v-if="!offline && (!snapshot || result || snapshot.status === 'limited')" :section="section" :evidence="evidence" :applied="filters"
             :busy="!!busy" @editing="editing = $event" @submit="apply" />
@@ -251,7 +269,7 @@ onBeforeUnmount(clear)
             <AnalysisSummary v-if="total || prior || deliveriesOnly" :section="section" :current="result" :previous="prior" :received="received" />
             <p v-if="deliveriesOnly" class="notice">本时段只有后续交付或重投。请扩大接收时间范围，查看首份交付所在时段的告警明细。</p>
             <p v-else-if="!total" class="empty panel">当前条件下没有{{ transaction ? '来源事务，错误比例和耗时百分位不适用' : '告警记录' }}。<button class="link" :disabled="!!busy" @click="apply(emptyFilters())">清除筛选</button></p>
-            <AnalysisCharts v-if="total" :section="section" :result="result" :applied="filters" :locked="locked" @narrow="narrow" />
+            <AnalysisCharts v-if="total || deliveriesOnly" :section="section" :result="result" :applied="filters" :locked="locked" @narrow="narrow" />
             <section v-if="total" class="panel records" aria-labelledby="analysis-list">
                 <header class="split-title">
                     <h2 id="analysis-list" ref="pageHeading" tabindex="-1">{{ transaction ? '来源事务' : '告警明细' }} <span>{{ total }} 条</span></h2>
@@ -273,17 +291,17 @@ onBeforeUnmount(clear)
                         </tr></thead>
                         <tbody>
                             <tr v-for="item in result.transactions" :key="item.id">
-                                <td>
+                                <td data-label="服务 / 接口">
                                     <button class="link" :disabled="locked" @click="selected = item">
                                         {{ item.service_id || '未标明服务' }}<ChevronRight />
                                     </button>
                                     <small>{{ item.method }} {{ item.template || '未提供接口' }}</small>
                                 </td>
-                                <td>{{ item.source }}<small>{{ item.sensor }}{{ item.primary ? ' · 主观察点' : '' }}</small></td>
-                                <td>{{ preciseTime(received ? item.received_at : item.request_at) }}<small v-if="evidence">{{ item.native_id }}</small></td>
-                                <td><span :class="{ danger: item.status >= 500 }">{{ item.status || '未知' }}</span><small>{{ term(item.state) }}</small></td>
-                                <td>{{ amount(item.duration_ms, '毫秒') }}</td>
-                                <td><span class="state" :class="{ ok: item.match === 'confirmed', fault: item.match === 'conflict' }">{{ term(item.match) }}</span></td>
+                                <td data-label="来源 / 观察点">{{ item.source }}<small>{{ item.sensor }}{{ item.primary ? ' · 主观察点' : '' }}</small></td>
+                                <td :data-label="received ? '首次接收时间' : '请求开始时间'">{{ preciseTime(received ? item.received_at : item.request_at) }}<small v-if="evidence">{{ item.native_id }}</small></td>
+                                <td data-label="响应 / 完整度"><span :class="{ danger: item.status >= 500 }">{{ item.status || '未知' }}</span><small>{{ term(item.state) }}</small></td>
+                                <td data-label="耗时">{{ amount(item.duration_ms, '毫秒') }}</td>
+                                <td data-label="关联结论"><span class="state" :class="{ ok: item.match === 'confirmed', fault: item.match === 'conflict' }">{{ term(item.match) }}</span></td>
                             </tr>
                         </tbody>
                     </table>
@@ -294,24 +312,30 @@ onBeforeUnmount(clear)
                         </tr></thead>
                         <tbody>
                             <tr v-for="item in result.alerts" :key="item.id">
-                                <td>
+                                <td data-label="规则 / 对象">
                                     <button class="link" :disabled="locked" @click="selected = item">
                                         {{ item.rule_id || '未标明规则' }}<ChevronRight />
                                     </button>
                                     <small>{{ item.object_id || '未知对象' }}</small>
                                 </td>
-                                <td>{{ item.source }}<small>{{ item.sensor }}</small></td>
-                                <td>{{ preciseTime(received ? item.received_at : item.observed_at) }}<small v-if="evidence">{{ item.native_id }}</small></td>
-                                <td><span :class="{ danger: ['critical', 'high'].includes(item.severity) }">{{ term(item.severity) }}</span>
+                                <td data-label="来源 / 观察点">{{ item.source }}<small>{{ item.sensor }}</small></td>
+                                <td :data-label="received ? '首次接收时间' : '发生时间'">{{ preciseTime(received ? item.received_at : item.observed_at) }}<small v-if="evidence">{{ item.native_id }}</small></td>
+                                <td data-label="等级 / 可信度"><span :class="{ danger: ['critical', 'high'].includes(item.severity) }">{{ term(item.severity) }}</span>
                                     <small>{{ term(item.confidence) }}</small>
                                 </td>
-                                <td>{{ item.deliveries }} / {{ item.copies }}<small>重投 {{ item.retries }} 次</small></td>
-                                <td>{{ item.gap ? '待核线索' : item.incident_id ? '已成案' : '未成案' }}<small v-if="item.suppressed">已抑制</small></td>
+                                <td data-label="交付 / 副本">{{ item.deliveries }} / {{ item.copies }}<small>重投 {{ item.retries }} 次</small></td>
+                                <td data-label="判断">{{ item.gap ? '待核线索' : item.incident_id ? '已成案' : '未成案' }}<small v-if="item.suppressed">已抑制</small></td>
                             </tr>
                         </tbody>
                     </table>
                 </div>
                 <footer class="actions" v-if="total > limit">
+                    <template v-if="canExport">
+                        <button v-if="total <= 1000" class="link export-all" :disabled="locked" @click="request('export', snapshot.version, true)">
+                            <Download />导出全部 {{ total }} 条
+                        </button>
+                        <span v-else class="caption export-all">整份导出最多 1,000 条，请缩小范围。</span>
+                    </template>
                     <button :disabled="locked || page <= 1" @click="showPage(page - 1)"><ChevronLeft />上一页</button>
                     <span>第 {{ page }} / {{ Math.ceil(total / limit) }} 页</span>
                     <button :disabled="locked || page * limit >= total" @click="showPage(page + 1)">下一页<ChevronRight /></button>
@@ -319,7 +343,9 @@ onBeforeUnmount(clear)
             </section>
             <p class="caption published"><Info aria-hidden="true" />关联规则修订 {{ snapshot.rule_revision }} · 发布于 {{ localTime(snapshot.published_at) }} · 本次核对有效至 {{ localTime(snapshot.valid_until) }}</p>
             <AnalysisDetail v-if="selected" :page="snapshot" :row="selected" :evidence="evidence" :can-check-operations="canCheckOperations"
-                @close="selected = undefined" @invalid="invalidate" @expired="expire" @deadline="shorten" />
+                :can-read-inventory="scope.permissions.includes('inventory.read')"
+                @close="selected = undefined" @invalid="invalidate" @expired="expire" @deadline="shorten"
+                @operation="(section, id) => emit('operation', section, id)" />
         </template>
     </main>
 </template>
@@ -398,13 +424,90 @@ td button svg, .published svg {
     font-size: 14px;
 }
 
+.export-all {
+    margin-right: auto;
+}
+
 .published {
     display: flex;
     gap: 6px;
     align-items: center;
 }
 
+@media (max-width: 1120px) {
+    /* 保留表格和表头供读屏使用。窄屏按记录排版，状态、时间和关联结论无需横向滚动。 */
+    thead {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        clip-path: inset(50%);
+        overflow: hidden;
+    }
+
+    table, tbody {
+        display: block;
+        min-width: 0;
+    }
+
+    tbody tr {
+        display: grid;
+        grid-template-columns: repeat(6, minmax(0, 1fr));
+        gap: 10px 12px;
+        border-top: 1px solid var(--line);
+        padding: 14px 16px;
+    }
+
+    .table-box td {
+        min-width: 0;
+        grid-column: span 2;
+        padding: 0;
+        border: 0;
+    }
+
+    td:first-child, td:nth-child(2) {
+        grid-column: span 3;
+    }
+
+    td:nth-child(3) {
+        grid-column: 1 / -1;
+    }
+
+    td::before {
+        content: attr(data-label);
+        display: block;
+        color: var(--muted);
+        font-size: 13px;
+        margin-bottom: 2px;
+    }
+
+    td button.link {
+        max-width: 100%;
+        overflow-wrap: anywhere;
+        font-weight: 650;
+    }
+
+    td .state {
+        white-space: normal;
+        text-wrap: balance;
+    }
+
+    td .state::before {
+        flex-shrink: 0;
+    }
+}
+
 @media (max-width: 620px) {
+    /* 耗时和计数较短，把多余宽度留给关联结论。 */
+    tbody tr {
+        grid-template-columns: repeat(2, minmax(0, 1fr)) repeat(2, minmax(0, .8fr)) repeat(2, minmax(0, 1.2fr));
+    }
+
+    .export-all {
+        width: 100%;
+        margin: 0;
+        text-align: center;
+    }
+
     .records footer {
         justify-content: center;
         padding: 12px 6px;

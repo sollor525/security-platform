@@ -8,6 +8,7 @@ export type Section = 'transactions' | 'alerts'
 // 仅由筛选表单和可点击的趋势、排行构造。时刻在编辑时按本地时间显示，提交时再转换为世界时。
 export interface Filters {
     clock: string              // 发生时间或首次接收时间。
+    bucket: string             // 自动或按世界时的整分、小时、自然日统计趋势。
     from: string               // 包含的起点，与终点同时填写或同时留空。
     to: string                 // 不包含的终点。
     [name: string]: string     // 对应字段只接受服务端规定的枚举或脱敏标识。
@@ -16,7 +17,7 @@ export interface Filters {
 // 每次重置都返回独立的表单内容，清除前一查询选中的来源、时间和调用号。
 export function emptyFilters(): Filters {
     return {
-        clock: 'observed', from: '', to: '', direction: '', level: '', protocol: '', state: '',
+        clock: 'observed', bucket: '', from: '', to: '', direction: '', level: '', protocol: '', state: '',
         method: '', match: '', confidence: '', gap: '', suppressed: '',
     }
 }
@@ -154,7 +155,7 @@ interface TransactionStats {
 }
 
 // 各项分别按身份去重，成案和处置分开核对。
-interface AlertStats {
+export interface AlertStats {
     deliveries: number // 首次受理原件。
     retries: number    // 原文重投。
     copies: number     // 其他渠道重复转发。
@@ -166,12 +167,11 @@ interface AlertStats {
     incidents: number  // 达到门槛的不同事件。
 }
 
-// 仅返回有记录的时段。没有记录的时段不补零。
-export interface Bucket {
+// 仅返回有记录的时段。告警的调用和事件在每段内去重，不能跨时段相加。
+export interface Bucket extends AlertStats {
     start: string    // 本段起点，世界时。
     requests: number // 主观察点请求。
     errors: number   // 主观察点 5xx 响应。
-    findings: number // 独立告警。
 }
 
 // 由服务端按各自的计量口径和数量排好顺序。
@@ -196,6 +196,18 @@ export interface Result {
     levels: Group[]                    // 平台等级分布。
 }
 
+// 同步程序最近一次向平台确认的读取情况，各类别共享同一轮，不能累加。
+export interface SyncStatus {
+    sequence: number    // 同一观察点和当前修订内递增的轮次编号。
+    received_at: string // 平台接受本轮报告的时间。
+    pages: number       // 已完整确认的来源页数。
+    stored: number      // 已取得平台回执的交付数。
+    known: number       // 已核对未重复投递的件数。
+    pending: number     // 本轮当前页仍待确认的件数。
+    done: boolean       // 本轮是否读到最后一页，不能据此推断历史完整。
+    gaps: string[]      // 产品保留范围和本轮读取的已知缺口。
+}
+
 // 复查时仍可见的来源收件范围，独立于冻结版本和统计区间。
 export interface InputStatus {
     source: string // 已授权的产品实例。
@@ -206,6 +218,7 @@ export interface InputStatus {
     last_received_at: string | null // 仍可核对的原件中最晚的首次接收时间，无记录时为空。
     online: number // 仍在线保留的原件份数，含修订与撤回。
     pending: number // 尚待处理的原件或重投变化项数。
+    sync?: SyncStatus // 仅在当前修订已收到同步报告时显示。
 }
 
 // 数据只保留在当前页内存中，权限或版本失效时整页撤下。

@@ -33,7 +33,12 @@ EXAMPLES = {
     "examples/analysis/rule.json": "1e0b391bad2ec3d09488268754cfb38fbb9e240bae1538063069138a6959e1fd",
     "examples/analysis/ndr-ng/alerts.json": "99a42a46dfdf17e4dbbb64faf826cfc0a3b171921f810586a3265504ee50472c",
     "examples/analysis/ndr-ng/config.json": "4e53f485c0a48294eacd06d7cc795765fd81db6ddd8cad8dd80e88c8d15dbf8e",
+    "examples/analysis/ndr-ng/sync.json": "617cd26955e36d1bf80a388681c90dfa5d1184af42cb3c9dc7ea2bfed3402bc4",
     "examples/analysis/ndr-ng/transactions.json": "60da3624d041154c85855a263cc5eeb8f93a1385b5f5a6e477edc67e258fec93",
+    "examples/analysis/vpp-ips/alerts.json": "46dad7778c2d8f2d276c3a5c4896729db26c2ffa2e96d6729bc02ddd9c56a4cc",
+    "examples/analysis/vpp-ips/config.json": "555501bd684f36705ee6c1770420515024317c673ba85b7edef0dcc8ab88f7ee",
+    "examples/analysis/vpp-segw/alerts.json": "4ab12e3d263a54f006286d47773c44a8a7ace05139b6fd85e7121e2a5ae7041e",
+    "examples/analysis/vpp-segw/config.json": "4700b6b8ccf6939ca55b1781247605b4327520a77bebd22040ab8d5200fc2d8a",
     "examples/access.json": "0900a797f46bfa65ab7a5f86d10af59647c86b5e075f47c537a12db812664bb6",
     "examples/inventory.json": "1d107336caca4f225eab305ee1984d54fa594ac3602b2e2671d736048d399d40",
     "examples/knowledge.json": "c4c4b5f46c6093be710121350fda23ebdf02f62925b836f56157fc2a39cd83ac",
@@ -54,7 +59,9 @@ GO = {
     "golang.org/x/text",
 }
 FRONTEND = {"vue", "@vue/reactivity", "@vue/runtime-core", "@vue/runtime-dom", "@vue/shared", "@lucide/vue", "vite"}
-INPUTS = {*PROGRAMS, *WEB, *EXAMPLES, "docs/OFFLINE.md", "docs/openapi.json", "docs/analysis-openapi.json", "docs/ANALYSIS_ADAPTER.md"}
+INPUTS = {*PROGRAMS, *WEB, *EXAMPLES, "docs/OFFLINE.md", "docs/openapi.json", "docs/analysis-openapi.json",
+          "docs/ANALYSIS_ADAPTER.md", "docs/ANALYSIS_SYNC.md", "docs/ANALYSIS_NTA.md", "docs/ANALYSIS_SEGW.md",
+          "docs/ANALYSIS_IPS.md"}
 LICENSES = {name: f"licenses/{name}/LICENSE" for name in GO | FRONTEND | {"go"}}
 CONTENTS = INPUTS | set(LICENSES.values()) | {"VERSIONS.json", "SHA256SUMS"}
 

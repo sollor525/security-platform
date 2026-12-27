@@ -11,9 +11,11 @@ const props = defineProps<{
     row: Transaction | Alert // 进入调查时选中的明细。
     evidence: boolean // 查看原生定位信息需单独许可。
     canCheckOperations: boolean // 同时有证据查看权和运营事件读取权，才可核对当前处置。
+    canReadInventory: boolean // 只有另获台账查看权的人员可以主动核对历史对象。
 }>()
 // 与父页共用有效期。无法再次确认版本或授权时同时撤下列表。
 const emit = defineEmits<{
+    operation: [section: 'incidents' | 'cases', id: string] // 处置核对返回的当前台账目标。
     close: [] // 关闭详情并恢复原列表焦点。
     invalid: [reason: string] // 服务端不再允许使用本版。
     expired: [] // 版本到期时撤下详情，允许保留原筛选。
@@ -171,7 +173,10 @@ onBeforeUnmount(() => {
             </template>
         </details>
         <AnalysisOperations v-if="canCheckOperations && 'gap' in selected && selected.gap === ''" :key="selected.id"
-            :domain="page.domain" :version="page.version" :alert-id="selected.id" @invalid="emit('invalid', $event)" @expired="emit('expired')" />
+            :can-read-inventory="canReadInventory" :object-id="selected.object_id" :business-id="selected.business_id"
+            :observed-at="selected.observed_at"
+            :domain="page.domain" :version="page.version" :alert-id="selected.id" @invalid="emit('invalid', $event)"
+            @expired="emit('expired')" @operation="(section, id) => emit('operation', section, id)" />
         <section aria-label="调用关联">
             <p v-if="!row.call_id" class="notice">没有已核实的调用编号，不能据此串联其他记录。</p>
             <p v-else-if="loading" role="status">正在核对本次调用…</p>

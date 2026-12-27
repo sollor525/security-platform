@@ -1,6 +1,6 @@
 """仅为企业分析验收创建独立的 ClickHouse 实例，退出时回收进程和本次工作目录。"""
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import http.client
 import os
 from pathlib import Path
@@ -27,12 +27,14 @@ def write_config(work, port):
         password = secrets.token_hex(24)
         roles[name] = {"SP_CLICKHOUSE_URL": f"http://127.0.0.1:{port}", "SP_CLICKHOUSE_USER": name,
                        "SP_CLICKHOUSE_PASSWORD": password}
+        # 仅迁移和维护角色可以检查旧表，发布者和查询者都只获准访问分区新表。
+        legacy = f"<query>GRANT {grant} ON default.security_platform_analysis_v1</query>" if name == "default" else ""
         users.append(f"""<{name}>
             <password>{password}</password>
             <networks><ip>127.0.0.1</ip></networks>
             <profile>default</profile>
             <quota>default</quota>
-            <grants><query>GRANT {grant} ON default.security_platform_analysis_v1</query></grants>
+            <grants>{legacy}<query>GRANT {grant} ON default.security_platform_analysis_v2</query></grants>
         </{name}>""")
     # 禁用非本地监听和生产日志，磁盘目录与本次进程一一对应。
     (work / "users.xml").write_text(f"""<clickhouse>
@@ -59,6 +61,8 @@ def write_config(work, port):
     <background_buffer_flush_schedule_pool_size>2</background_buffer_flush_schedule_pool_size>
     <max_connections>64</max_connections>
 </clickhouse>""")
+    # 基准先核对私有实例配置和实际端口，仅维护身份需要目录路径。
+    roles["default"]["SP_CLICKHOUSE_DIR"] = str(work)
     return roles
 
 
@@ -77,39 +81,60 @@ def execute(role, query):
 
 
 @contextmanager
+def service(program, work, roles):
+    """独占本轮的私有实例，等本次子进程就绪才交给验收。退出时只停止该进程，保留本轮磁盘数据。"""
+    with tempfile.TemporaryFile() as log:
+        env = {"PATH": os.environ["PATH"], "HOME": str(work), "CLICKHOUSE_WATCHDOG_ENABLE": "0"}
+        server = subprocess.Popen([program, "server", "--config-file", work / "config.xml"],
+                                  env=env, cwd=work, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            deadline = time.monotonic() + 45
+            while server.poll() is None and time.monotonic() < deadline:
+                try:
+                    if execute(roles["default"], "SELECT 1") == (200, b"1\n"):
+                        break
+                except ConnectionRefusedError:
+                    # 仅在等待本次子进程绑定端口时允许短暂拒绝连接。
+                    if server.poll() is not None:
+                        break
+                time.sleep(0.1)
+            else:
+                cause = os.pread(log.fileno(), 1400, 0).decode(errors="replace")
+                raise RuntimeError(f"临时 ClickHouse 未能启动，状态 {server.poll()}，{cause}")
+            if server.poll() is not None:
+                raise RuntimeError("临时 ClickHouse 在就绪前终止")
+            yield server
+        finally:
+            if server.poll() is None:
+                server.terminate()
+                try:
+                    server.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    server.kill()
+                    server.wait()
+                    raise RuntimeError("临时 ClickHouse 未能按时退出，已回收子进程")
+
+
+@contextmanager
 def clickhouse(binary):
-    """启动仅本机可用的临时实例。就绪前失败或验证终止时先停止进程，再释放数据和身份文件。"""
+    """为本轮单独创建数据目录、端口和身份。返回各角色和一次临时停机入口，最后先停服务再回收目录。"""
     program = Path(binary).resolve(strict=True)
-    with tempfile.TemporaryDirectory(prefix="sp-analysis-ch-", dir="/tmp") as directory:
+    with tempfile.TemporaryDirectory(prefix="sp-analysis-ch-", dir="/tmp") as directory, ExitStack() as instance:
         work = Path(directory)
         roles = write_config(work, free_port())
-        with tempfile.TemporaryFile() as log:
-            env = {"PATH": os.environ["PATH"], "HOME": directory, "CLICKHOUSE_WATCHDOG_ENABLE": "0"}
-            server = subprocess.Popen([program, "server", "--config-file", work / "config.xml"],
-                                      env=env, cwd=work, stdout=log, stderr=subprocess.STDOUT)
-            try:
-                deadline = time.monotonic() + 45
-                while server.poll() is None and time.monotonic() < deadline:
-                    try:
-                        if execute(roles["default"], "SELECT 1") == (200, b"1\n"):
-                            break
-                    except ConnectionRefusedError:
-                        # 仅在等待本次子进程绑定端口时允许短暂拒绝连接。
-                        if server.poll() is not None:
-                            break
-                    time.sleep(0.1)
-                else:
-                    cause = os.pread(log.fileno(), 1400, 0).decode(errors="replace")
-                    raise RuntimeError(f"临时 ClickHouse 未能启动，状态 {server.poll()}，{cause}")
-                if server.poll() is not None:
-                    raise RuntimeError("临时 ClickHouse 在就绪前终止")
-                yield roles
-            finally:
-                if server.poll() is None:
-                    server.terminate()
-                    try:
-                        server.wait(timeout=30)
-                    except subprocess.TimeoutExpired:
-                        server.kill()
-                        server.wait()
-                        raise RuntimeError("临时 ClickHouse 未能按时退出，已回收子进程")
+        server = instance.enter_context(service(program, work, roles))
+
+        @contextmanager
+        def offline():
+            """模拟已提交后进程突然中断。只操作本轮直接创建的子进程，保留同一目录供重启核对。"""
+            nonlocal server
+            if server.poll() is not None:
+                raise RuntimeError("演练前临时 ClickHouse 已退出")
+            # 不等待现有 HTTP 连接自然过期。验收中断时仍由外层负责回收，不能启动第二份进程。
+            server.kill()
+            server.wait(timeout=30)
+            instance.close()
+            yield
+            server = instance.enter_context(service(program, work, roles))
+
+        yield roles, offline

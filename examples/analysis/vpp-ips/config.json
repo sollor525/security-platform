@@ -1,0 +1,19 @@
+{
+    "instance_id": "ips-east",
+    "product_version": "sample-1",
+    "domain": "east-prod",
+    "sensor": "ips-a",
+    "source_epoch": "0123456789abcdef",
+    "from_time": "2026-12-20T08:00:00Z",
+    "to_time": "2026-12-20T08:00:59.999999Z",
+    "alert_time_verified": true,
+    "ruleset_generation": 8,
+    "rules": [
+        {
+            "gid": 1,
+            "sid": 910001,
+            "rev": 3,
+            "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+        }
+    ]
+}

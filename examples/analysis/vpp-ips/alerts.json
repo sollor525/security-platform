@@ -1,0 +1,95 @@
+{
+    "product_version": "sample-1",
+    "items": [
+        {
+            "export": {
+                "id": 215,
+                "event_id": "vpp-alert-0123456789abcdef-0000000000000042",
+                "identity_status": "producer-stable",
+                "event_schema_version": 6,
+                "event_type": "alert",
+                "module": "detection",
+                "evidence_source": "detection",
+                "completeness_status": "complete",
+                "degradation_status": "normal",
+                "integrity_status": "unverified",
+                "generations": {
+                    "ruleset_generation": 8,
+                    "rule.ruleset_generation": 8
+                },
+                "gid": 1,
+                "signature_id": 910001,
+                "severity": 2,
+                "timestamp": "2026-12-20T08:00:07.123Z",
+                "first_seen": "2026-12-20T08:00:07.123Z",
+                "last_seen": "2026-12-20T08:00:07.123Z",
+                "occurrence_count": 1,
+                "occurrence_samples": [
+                    {
+                        "event_id": "vpp-alert-0123456789abcdef-0000000000000042",
+                        "timestamp": "2026-12-20T08:00:07.123456000Z",
+                        "severity": 2
+                    }
+                ]
+            },
+            "detail": {
+                "id": 215,
+                "event_id": "vpp-alert-0123456789abcdef-0000000000000042",
+                "identity_status": "producer-stable",
+                "event_schema_version": 6,
+                "event_type": "alert",
+                "module": "detection",
+                "evidence_source": "detection",
+                "completeness_status": "complete",
+                "degradation_status": "normal",
+                "integrity_status": "unverified",
+                "generations": {
+                    "ruleset_generation": 8,
+                    "rule.ruleset_generation": 8
+                },
+                "gid": 1,
+                "signature_id": 910001,
+                "severity": 2,
+                "timestamp": "2026-12-20T08:00:07.123Z",
+                "first_seen": "2026-12-20T08:00:07.123Z",
+                "last_seen": "2026-12-20T08:00:07.123Z",
+                "occurrence_count": 1,
+                "occurrence_samples": [
+                    {
+                        "event_id": "vpp-alert-0123456789abcdef-0000000000000042",
+                        "timestamp": "2026-12-20T08:00:07.123456000Z",
+                        "severity": 2
+                    }
+                ],
+                "evidence": {
+                    "timestamp": "2026-12-20T08:00:07.123456+0000",
+                    "event_schema_version": 6,
+                    "event_type": "alert",
+                    "ruleset_generation": 8,
+                    "alert": {
+                        "gid": 1,
+                        "signature_id": 910001,
+                        "rev": 3,
+                        "severity": 2
+                    },
+                    "rule": {
+                        "gid": 1,
+                        "sid": 910001,
+                        "rev": 3,
+                        "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+                        "source": "matched_ruleset",
+                        "ruleset_generation": 8
+                    }
+                }
+            },
+            "reference_id": 215,
+            "rule": {
+                "gid": 1,
+                "sid": 910001,
+                "rev": 3,
+                "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+                "verified": true
+            }
+        }
+    ]
+}

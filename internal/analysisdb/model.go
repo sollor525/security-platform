@@ -7,17 +7,32 @@ import (
 	"github.com/sollor525/security-platform/internal/analytics"
 )
 
+// MaxSegments 限制一次发布、读取或清理的片数，约束参数长度和跨片扫描量。
+const MaxSegments = 128
+
 // Scope 由受信管理端从一次授权任务或已发布清单构造，不得从请求中直接取写入号。
 type Scope struct {
 	Enterprise string // 企业编号，不同企业和域的同名对象不共享统计。
 	Domain     string // 观察域，限定一个已核实的可见范围。
-	Batch      string // 本次写入的唯一编号，32 位小写十六进制。
+	Batch      string // 管理库的版本号，32 位小写十六进制。单片接口也用它作片号。
 }
 
-// Seal 由发布方保存在管理库，读取时须与本次计算使用的全部行再次核实。
+// Piece 是本次要写入的一片新结果。关联告警和事件不能拆片，调用结束前不得修改。
+type Piece struct {
+	Batch    string             // 片号为持久分配的 32 位小写十六进制编号，不能改写旧片。
+	Snapshot analytics.Snapshot // 本片包含的全部关联结果，可为空。
+}
+
+// Segment 是管理库保管的一项不可变引用，旧版和新版可以共用同一片。
+type Segment struct {
+	Batch string `json:"batch"` // 片号，限定在当前企业和域中。
+	Seal  Seal   `json:"seal"`  // 当前片包含标记在内的完整性依据。
+}
+
+// Seal 由发布方保存在管理库，读取时须与该片全部行再次核实。
 type Seal struct {
-	Digest string `json:"digest"` // 各逻辑键及内容的逐行摘要排序后再取摘要，使用小写十六进制。
-	Count  int    `json:"count"`  // 物理重复行合并后的有效记录数。
+	Digest string `json:"digest"` // 含月份、逻辑键和内容的各行摘要排序后再取摘要，使用小写十六进制。
+	Count  int    `json:"count"`  // 合并物理重复行后的明细和事件数，不含片标记。
 }
 
 // Filter 限定同一版本内的统计范围和两个独立明细页。时间与筛选条件不改变入库的关联结论。
@@ -25,6 +40,7 @@ type Filter struct {
 	From        time.Time `json:"from"`         // 起点，含。起止都为零时查看整版。
 	To          time.Time `json:"to"`           // 终点，不含。
 	Clock       string    `json:"clock"`        // observed 按发生时刻，received 按首次接收时刻。
+	Bucket      string    `json:"bucket"`       // auto 自动选择；minute、hour、day 按世界时自然段，起止须覆盖至多 120 段。
 	Source      string    `json:"source"`       // 原始产品实例。
 	Sensor      string    `json:"sensor"`       // 观察点。
 	Business    string    `json:"business"`     // 业务引用。
@@ -51,6 +67,7 @@ type Filter struct {
 	TxPage      int       `json:"tx_page"`      // 事务页，从 1 开始。
 	AlertPage   int       `json:"alert_page"`   // 告警页，从 1 开始。
 	Limit       int       `json:"limit"`        // 每类每页 1～100 行，缺省 20。
+	ExportAll   string    `json:"-"`            // 仅由已核实导出许可的调用方设置为 transactions 或 alerts。空值沿用普通分页。
 	Sort        string    `json:"sort"`         // recent 按时间降序，duration 按有效时长降序。
 }
 
@@ -91,12 +108,21 @@ type AlertStats struct {
 	Incidents  int `json:"incidents"`  // 已成案的不同事件数。
 }
 
-// Bucket 只列有记录的时间段，不能从空白区间推断采集正常。
+// Bucket 只列有主观察点请求或告警交付的时间段，不能从空白区间推断采集正常。
+// 调用和事件逐段去重，同一编号跨段出现时，各段之和可能大于整个窗口内的去重总数。
 type Bucket struct {
-	Start    time.Time `json:"start"`    // 该段起点，世界时。
-	Requests int       `json:"requests"` // 主观察点请求数。
-	Errors   int       `json:"errors"`   // 主观察点 5xx 数。
-	Findings int       `json:"findings"` // 独立告警数。
+	Start      time.Time `json:"start"`      // 世界时自然段起点，首段可能早于筛选起点，计数仍限于筛选范围。
+	Requests   int       `json:"requests"`   // 主观察点请求数。
+	Errors     int       `json:"errors"`     // 主观察点 5xx 数。
+	Findings   int       `json:"findings"`   // 可核实原生身份的独立告警数。
+	Deliveries int       `json:"deliveries"` // 告警交付数，按接收时间时逐份归段。
+	Retries    int       `json:"retries"`    // 本段告警原件的额外重投数。
+	Copies     int       `json:"copies"`     // 本段已证实的额外副本数，首份可能在其他段。
+	Alerts     int       `json:"alerts"`     // 告警明细行数，按接收时间时只认首份。
+	Clues      int       `json:"clues"`      // 含缺口的告警行数，与独立告警可重叠。
+	Suppressed int       `json:"suppressed"` // 已抑制的告警行数，不扣减事实数。
+	Calls      int       `json:"calls"`      // 由本段告警引用的不同调用数。
+	Incidents  int       `json:"incidents"`  // 本段告警已归入的不同事件数。
 }
 
 // Group 按数量降序、同量按名称升序展示，分组各自独立统计。

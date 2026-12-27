@@ -105,13 +105,16 @@ func inspect(ctx context.Context, tx pgx.Tx) (State, error) {
             UNION ALL SELECT jsonb_build_array('analysis',enterprise_id,domain_id,revision,position,published,
                 current_batch,lease,settings)::text FROM security_platform.analysis_domains
                 JOIN security_platform.analysis_policies USING(enterprise_id,domain_id,revision)
-            UNION ALL SELECT jsonb_build_array('permission',enterprise_id,domain_id,revision,instance_id,sensor,source_revision)::text
+            UNION ALL SELECT jsonb_build_array('permission',enterprise_id,domain_id,revision,instance_id,sensor,source_revision,
+                sync_progress,extract(epoch FROM sync_received_at))::text
                 FROM security_platform.analysis_agreements
             UNION ALL SELECT jsonb_build_array('observation',enterprise_id,domain_id,receipt_id,first_position,changed_position,
-                object_key,object_revision,active_parts,superseded_position,withdrawn,encode(digest,'hex'),original IS NOT NULL,hold_ticket,
+                object_key,related_keys,object_revision,active_parts,superseded_position,withdrawn,encode(digest,'hex'),original IS NOT NULL,hold_ticket,
                 extract(epoch FROM expires_at))::text FROM security_platform.analysis_events
             UNION ALL SELECT jsonb_build_array('batch',enterprise_id,domain_id,batch_id,position,writer_id,cleanup_owner,phase,
-                seal,encode(scope_hash,'hex'))::text FROM security_platform.analysis_batches
+                segments,input_summary,rebuilt_count,seal,encode(scope_hash,'hex'))::text FROM security_platform.analysis_batches
+            UNION ALL SELECT jsonb_build_array('dependency',enterprise_id,domain_id,dependency,segment_id)::text
+                FROM security_platform.analysis_dependencies
             UNION ALL SELECT jsonb_build_array('agreement',enterprise_id,instance_id,revision,access_revision,
                 product_version,domains,max_body_bytes,replay_seconds)::text FROM security_platform.connector_capabilities
             UNION ALL SELECT jsonb_build_array('closed',enterprise_id,instance_id,source_epoch)::text
@@ -246,6 +249,7 @@ func Apply(ctx context.Context, pool *pgxpool.Pool, c Change) (State, error) {
 		// 查询编号和在途任务只对原处理进程有效。保留原批次清单，换主后按仍在有效期的原件重建。
 		if c.Step == "freeze" || c.Step == "handover" {
 			if _, err := tx.Exec(ctx, `DELETE FROM security_platform.analysis_views;
+                DELETE FROM security_platform.analysis_dependencies;
                 UPDATE security_platform.analysis_domains SET current_batch=NULL,published=0,lease=NULL,lease_until=NULL`); err != nil {
 				return err
 			}

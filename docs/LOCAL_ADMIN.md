@@ -42,7 +42,7 @@ print(json.dumps({u["id"]: getpass.getpass(u["id"] + " 口令 ") for u in accoun
 
 - `enterprise_id` 是非零小写企业 UUID，`name` 仅用于显示。`sites` 中每站须有 `id`、名称、部门 `department`、责任人 `owner` 及至少一个观察域 `domains`。域在企业内唯一，登记后不可删除或转移。
 - `users` 和 `sources` 共用企业内唯一的 `id`。主体状态 `active` 表示启用，`disabled` 表示暂时停用，`retired` 表示永久退役。可用带时区的 `expires_at` 指定排他截止时刻。停用会清除人员口令摘要，重新启用须提供新口令。
-- `role` 限制许可上限，`permissions` 列出明确授予的操作，作用于该账号列出的全部域。空域不授予业务范围。业务角色可按需授予 `inventory.read`、`address.read`、`network.read`、`incidents.read`、`reports.export`、`cases.manage`、`assistant.read`、`layout.share`。启用[分析](ANALYSIS.md)时按需另授 `analysis.read`（查阅）、`analysis.evidence`（证据）及 `analysis.export`（按页导出），后两项须有查阅权才能使用。仅安全管理员可另获 `report.review`、`cases.review`、`policy.approve`。系统管理和审计账号不填业务域。
+- `role` 限制许可上限，`permissions` 列出明确授予的操作，作用于该账号列出的全部域。空域不授予业务范围。业务角色可按需授予 `inventory.read`、`address.read`、`network.read`、`incidents.read`、`reports.export`、`cases.manage`、`assistant.read`、`layout.share`。启用[分析](ANALYSIS.md)时按需另授 `analysis.read`（查阅）、`analysis.evidence`（证据）及 `analysis.export`（按页或按筛选范围下载单类明细），后两项须有查阅权才能使用。仅安全管理员可另获 `report.review`、`cases.review`、`policy.approve`。系统管理和审计账号不填业务域。
 - `idle_minutes` 为空闲超时，`max_minutes` 为总时长，两者均为正整数分钟，总时长不能更短。订阅检查不延长空闲时间。当前仅有本地人员登录，企业目录、单点登录和多因素认证仍须单独接入。
 - 每次提交完整清单，把 `expected_revision` 设为刚核实的访问修订。标准输入只给新增、重新启用或改密账号的口令，按账号编号组成 JSON 对象。口令按 UTF-8 计算为 12～72 字节，不能全为空白。无需改密时可执行 `printf '{}\n' | build/platform configure build/access.local.json`，其中本地文件由管理员按现有配置修改。
 - 配置提交后立即生效，企业内原会话失效。遗漏历史主体或修订冲突会拒绝整份更新。先重读已生效的修订，再用完整配置提交更正。退役账号不能恢复，不能用旧修订强制覆盖。

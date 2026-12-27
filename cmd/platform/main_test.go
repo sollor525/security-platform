@@ -47,6 +47,8 @@ func TestCommands(t *testing.T) {
 		{"analysis-worker", "-enterprise", "example", "-domain", "east-prod"},
 		{"analysis-worker", "-enterprise", "example", "-domain", "east-prod", "-once", "-rebuild"},
 		{"analysis-clean", "-enterprise", "example", "-domain", "east-prod"},
+		{"analysis-clean", "-enterprise", "example", "-domain", "east-prod", "-watch"},
+		{"analysis-status", "-enterprise", "example", "-domain", "east-prod"},
 		{"regional-configure", "-file", "plan.json"}, {"retention", "-file", "rules.json"},
 		{"regional-import", "-file", "sample.json", "-enterprise", "example", "-source", "local"},
 		{"integration", "-listen", "127.0.0.1:0", "-cert", "server.crt", "-key", "key", "-ca", "ca.crt"},
@@ -62,6 +64,9 @@ func TestCommands(t *testing.T) {
 		{"analysis-worker", "-domain", "east-prod"}, {"analysis-clean", "-enterprise", "example"},
 		{"analysis-worker", "-enterprise", "example", "-domain", "east-prod", "-rebuild"},
 		{"analysis-clean", "-enterprise", "example", "-domain", "east-prod", "-once"},
+		{"analysis-status", "-enterprise", "example"},
+		{"analysis-status", "-enterprise", "example", "-domain", "east-prod", "-watch"},
+		{"analysis-worker", "-enterprise", "example", "-domain", "east-prod", "-watch"},
 		{"worker", "extra"}, {"integration", "-listen", "127.0.0.1:0"},
 		{"integration", "-listen", "0.0.0.0:8443", "-cert", "c", "-key", "k", "-ca", "ca"},
 	} {

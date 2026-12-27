@@ -5,14 +5,37 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
+	"strconv"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sollor525/security-platform/internal/access"
 	"github.com/sollor525/security-platform/internal/analysis"
 )
 
-// analysisRequest 复用产品双向证书、来源锁与审计，版本 2 的许可与版本 1 分开协商。
-func analysisRequest(ctx context.Context, tx pgx.Tx, s access.Source, action, id string, raw []byte) (any, bool, error) {
+// errAnalysisRevision 使同步器能区分需重新核实的授权变化和同号异文，审计仍按修订冲突处理。
+var errAnalysisRevision = fmt.Errorf("交付时分析修订已变化，%w", access.ErrConflict)
+
+// checkRevision 为随事件提交的可选声明再加一项限制。无此字段的手工交付仍逐件按平台当前许可检查。
+func checkRevision(values []string, current int64) error {
+	if len(values) == 0 {
+		return nil
+	}
+	if len(values) != 1 {
+		return access.ErrInvalid
+	}
+	n, err := strconv.ParseInt(values[0], 10, 64)
+	if err != nil || n < 1 || strconv.FormatInt(n, 10) != values[0] {
+		return access.ErrInvalid
+	}
+	if n != current {
+		return errAnalysisRevision
+	}
+	return nil
+}
+
+// analysisRequest 复用产品双向证书、来源锁与审计。同步进度不走收件、额度和发布通道。
+func analysisRequest(ctx context.Context, tx pgx.Tx, s access.Source, action, id string, raw []byte, revisions []string) (any, bool, error) {
 	if action == "analysis.receipt" {
 		if !idPattern.MatchString(id) {
 			return nil, false, errMissing
@@ -25,6 +48,13 @@ func analysisRequest(ctx context.Context, tx pgx.Tx, s access.Source, action, id
 	}
 	if err := lockSource(ctx, tx, s.EnterpriseID, s.ID); err != nil {
 		return nil, false, err
+	}
+	if action == "analysis.sync" {
+		if len(raw) > s.MaxBodyBytes {
+			return nil, false, errLarge
+		}
+		status, err := analysis.ReportSync(ctx, tx, s, raw)
+		return status, false, err
 	}
 	if action == "analysis.negotiate" {
 		if len(raw) > s.MaxBodyBytes {
@@ -39,6 +69,10 @@ func analysisRequest(ctx context.Context, tx pgx.Tx, s access.Source, action, id
 	}
 	permit, err := analysis.Authorize(ctx, tx, s, e)
 	if err != nil {
+		return nil, false, err
+	}
+	// 此时持有域锁。即使另一进程刚完成新版协商，旧轮次也不能借用其授权或改变重投数。
+	if err := checkRevision(revisions, permit.Revision); err != nil {
 		return nil, false, err
 	}
 	if closed, err := epochClosed(ctx, tx, s, e.SourceEpoch); err != nil {
@@ -116,13 +150,13 @@ func acceptAnalysis(ctx context.Context, tx pgx.Tx, s access.Source, e analysis.
 	digest := sha256.Sum256(raw)
 	err = tx.QueryRow(ctx, `INSERT INTO security_platform.analysis_events (enterprise_id,domain_id,instance_id,source_epoch,event_id,
             sensor,category,revision,original,digest,first_position,changed_position,received_at,replay_until,expires_at,reference_scope,
-            object_key,object_revision,active_parts,withdrawn,mapping_kind,mapping_digest,superseded_position)
+            object_key,object_revision,active_parts,withdrawn,mapping_kind,mapping_digest,superseded_position,related_keys)
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$20,$20,statement_timestamp(),
             statement_timestamp()+make_interval(secs=>$11),statement_timestamp()+make_interval(secs=>$12),$13,$14,$15,$16,$17,$18,$19,
-            CASE WHEN $16::int=0 THEN $20::bigint END)
+            CASE WHEN $16::int=0 THEN $20::bigint END,$21)
         RETURNING receipt_id,received_at`, s.EnterpriseID, e.Domain, s.ID, e.SourceEpoch, e.EventID, e.Sensor,
 		e.Category, p.Revision, raw, digest[:], s.ReplaySeconds, p.RetentionSeconds, p.ReferenceScope,
-		rev.ObjectKey, rev.Number, rev.Parts, rev.Withdrawn, rev.Kind, rev.MappingDigest, rev.Position).Scan(&r.ReceiptID, &r.ReceivedAt)
+		rev.ObjectKey, rev.Number, rev.Parts, rev.Withdrawn, rev.Kind, rev.MappingDigest, rev.Position, p.RelatedKeys).Scan(&r.ReceiptID, &r.ReceivedAt)
 	if err != nil {
 		return receipt{}, false, err
 	}

@@ -19,20 +19,21 @@ var ErrExpired = errors.New("分析版本已失效")
 
 // Reader 在人员入口只暴露已发布批次的只读查询，不允许浏览器调建表或写入接口。
 type Reader interface {
-	// Query 必须同时核实整版清单、筛选后的汇总和明细。错误时没有可用的部分结果。
-	Query(context.Context, analysisdb.Scope, analysisdb.Seal, analysisdb.Filter) (analysisdb.Result, error)
+	// QuerySegments 必须同时核实整版清单、筛选后的汇总和明细。错误时没有可用的部分结果。
+	QuerySegments(context.Context, analysisdb.Scope, []analysisdb.Segment, analysisdb.Filter) (analysisdb.Result, error)
 }
 
-// InputStatus 表示当前观察点和类别的收件情况，不用于推断上游库存、流量或实时连通性。
+// InputStatus 分开报告当前观察点同步与本类别收件情况，不用于推断上游库存、流量或实时连通性。
 type InputStatus struct {
-	Source         string     `json:"source"`           // 已授权的产品实例号。
-	Sensor         string     `json:"sensor"`           // 本次批准的观察点。
-	Category       string     `json:"category"`         // 事务、告警或映射之一。
-	ProductVersion string     `json:"product_version"`  // 该观察点当前获准的来源版本。
-	Agreed         bool       `json:"agreed"`           // 是否已经按当前设置协商，重投不能补做协商。
-	LastReceived   *time.Time `json:"last_received_at"` // 在线原件中最后的首次受理时间，缺少时为空。
-	Online         int        `json:"online"`           // 本次查询时仍可核对的原件数，含修订和撤回，不按业务筛选。
-	Pending        int        `json:"pending"`          // 当前版本尚未处理的原件或重投变化数。
+	Source         string      `json:"source"`           // 已授权的产品实例号。
+	Sensor         string      `json:"sensor"`           // 本次批准的观察点。
+	Category       string      `json:"category"`         // 事务、告警或映射之一。
+	ProductVersion string      `json:"product_version"`  // 该观察点当前获准的来源版本。
+	Agreed         bool        `json:"agreed"`           // 是否已经按当前设置协商，重投不能补做协商。
+	LastReceived   *time.Time  `json:"last_received_at"` // 在线原件中最后的首次受理时间，缺少时为空。
+	Online         int         `json:"online"`           // 本次查询时仍可核对的原件数，含修订和撤回，不按业务筛选。
+	Pending        int         `json:"pending"`          // 当前版本尚未处理的原件或重投变化数。
+	Sync           *SyncStatus `json:"sync,omitempty"`   // 当前声明下整个观察点最近一轮同步状态。未上报时省略，不能跨类别累加。
 }
 
 // View 在单次人员授权内返回分析进度和可选结果。未取得完整结果时不能伪造空统计。
@@ -58,29 +59,33 @@ type View struct {
 
 // target 只能从已发布清单构造，不接受浏览器传入的库表或批次号。
 type target struct {
-	mappingLimited bool             // 是否整版排除了超出处理能力的映射。
-	scope          analysisdb.Scope // 可读的批次及所属范围。
-	seal           analysisdb.Seal  // 预期行数和内容摘要。
-	asOf           time.Time        // 收件输入截止。
-	published      time.Time        // 首次发布时刻。
-	incomplete     bool             // 缺来源或类别。
+	mappingLimited bool                 // 是否整版排除了超出处理能力的映射。
+	scope          analysisdb.Scope     // 可读的批次及所属范围。
+	segments       []analysisdb.Segment // 当前版引用的全部物理片和对应摘要。
+	asOf           time.Time            // 收件输入截止。
+	published      time.Time            // 首次发布时刻。
+	incomplete     bool                 // 缺来源或类别。
 }
 
 // selectTarget 解析首页或原账号的冻结读版本。授权范围、过期和当前处理权的任何变化都阻止复用。
 func selectTarget(ctx context.Context, tx pgx.Tx, s access.Scope, v visibility, version string) (target, error) {
 	t := target{scope: analysisdb.Scope{Enterprise: s.EnterpriseID, Domain: v.Domain}}
-	err := tx.QueryRow(ctx, `SELECT b.batch_id,b.seal,b.as_of,b.published_at,b.incomplete,b.mapping_limited
+	var ids []string
+	err := tx.QueryRow(ctx, `SELECT b.batch_id,b.segments,b.seal,b.as_of,b.published_at,b.incomplete,b.mapping_limited
         FROM security_platform.analysis_domains d
         JOIN security_platform.analysis_batches b ON b.enterprise_id=d.enterprise_id AND b.domain_id=d.domain_id
         LEFT JOIN security_platform.analysis_views r ON r.batch_id=b.batch_id AND r.view_id=$4 AND r.enterprise_id=$1
             AND r.principal_id=$5 AND r.access_revision=$6 AND r.expires_at>clock_timestamp()
         WHERE d.enterprise_id=$1 AND d.domain_id=$2 AND b.scope_hash=$3 AND b.phase='published'
-            AND d.revision=b.revision AND b.valid_until>clock_timestamp()
+            AND d.revision=b.revision AND b.valid_until>clock_timestamp() AND b.segments IS NOT NULL
             AND (($4='' AND b.batch_id=d.current_batch) OR ($4<>'' AND r.view_id IS NOT NULL))`,
 		s.EnterpriseID, v.Domain, v.Hash, version, s.PrincipalID, s.Revision).
-		Scan(&t.scope.Batch, &t.seal, &t.asOf, &t.published, &t.incomplete, &t.mappingLimited)
+		Scan(&t.scope.Batch, &ids, &t.segments, &t.asOf, &t.published, &t.incomplete, &t.mappingLimited)
 	if errors.Is(err, pgx.ErrNoRows) && version != "" {
 		return target{}, ErrExpired
+	}
+	if err == nil && (len(ids) == 0 || !slices.Equal(ids, segmentIDs(t.segments))) {
+		return target{}, analysisdb.ErrMismatch
 	}
 	return t, err
 }
@@ -127,9 +132,10 @@ func (t target) pin(ctx context.Context, tx pgx.Tx, s access.Scope, version stri
 	return nil
 }
 
-// progress 仅在本次获准来源和域内统计待发布原件，不显示其他来源的数量或最后时刻。
+// progress 只显示本次获准范围内的待发布件和当前声明的同步进度。来源修订发生变化时不继承旧进度。
 func (v visibility) progress(ctx context.Context, tx pgx.Tx, out *View) error {
 	var sources, sensors, categories []string
+	var revisions []int64
 	for _, g := range v.Grants {
 		if !v.Active[g.Source] {
 			continue
@@ -142,6 +148,7 @@ func (v visibility) progress(ctx context.Context, tx pgx.Tx, out *View) error {
 			sources = append(sources, g.Source)
 			sensors = append(sensors, g.Sensor)
 			categories = append(categories, cat)
+			revisions = append(revisions, v.Revisions[g.Source])
 			if !slices.Contains(out.Categories, cat) {
 				out.Categories = append(out.Categories, cat)
 			}
@@ -161,7 +168,7 @@ func (v visibility) progress(ctx context.Context, tx pgx.Tx, out *View) error {
 		}
 	}
 	rows, err := tx.Query(ctx, `WITH allowed AS (
-        SELECT * FROM unnest($3::text[],$4::text[],$5::text[]) WITH ORDINALITY g(src,point,kind,seq)
+        SELECT * FROM unnest($3::text[],$4::text[],$5::text[],$9::bigint[]) WITH ORDINALITY g(src,point,kind,rev,seq)
     ), active AS (
         SELECT e.instance_id,e.sensor,e.category,e.received_at,e.changed_position,e.online_until
         FROM security_platform.analysis_events e JOIN security_platform.analysis_agreements a
@@ -173,36 +180,50 @@ func (v visibility) progress(ctx context.Context, tx pgx.Tx, out *View) error {
              AND split_part(e.reference_scope,'|',3)=ANY($8::text[])))
     )
     SELECT g.seq,a.instance_id IS NOT NULL,max(e.received_at),count(e.instance_id),min(e.online_until),
-           count(*) FILTER (WHERE e.changed_position>coalesce(b.position,0))
+           count(*) FILTER (WHERE e.changed_position>coalesce(b.position,0)), a.sync_progress,a.sync_received_at,statement_timestamp()
     FROM allowed g CROSS JOIN security_platform.analysis_domains d
     LEFT JOIN security_platform.analysis_batches b ON b.batch_id=d.current_batch AND b.scope_hash=$6
         AND b.phase='published' AND b.valid_until>statement_timestamp()
     LEFT JOIN security_platform.analysis_agreements a ON a.enterprise_id=$1 AND a.domain_id=$2 AND a.revision=d.revision
-        AND a.instance_id=g.src AND a.sensor=g.point
+        AND a.instance_id=g.src AND a.sensor=g.point AND a.source_revision=g.rev
     LEFT JOIN active e ON e.instance_id=g.src AND e.sensor=g.point AND e.category=g.kind
     WHERE d.enterprise_id=$1 AND d.domain_id=$2
-    GROUP BY g.seq,a.instance_id ORDER BY g.seq`, v.EnterpriseID, v.Domain, sources, sensors, categories, v.Hash, issuers, endpoints)
+    GROUP BY g.seq,a.enterprise_id,a.domain_id,a.revision,a.instance_id,a.sensor ORDER BY g.seq`,
+		v.EnterpriseID, v.Domain, sources, sensors, categories, v.Hash, issuers, endpoints, revisions)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	until := out.CheckedAt.Add(15 * time.Minute)
-	if v.Until != nil && v.Until.Before(until) {
-		until = v.Until.UTC()
-	}
+	var until time.Time
 	i := 0
 	for rows.Next() {
 		if i >= len(out.Inputs) {
 			return access.ErrConflict
 		}
 		var pos int
-		var expires *time.Time
+		var expires, synced *time.Time
+		var progress *SyncProgress
 		item := &out.Inputs[i]
-		if err := rows.Scan(&pos, &item.Agreed, &item.LastReceived, &item.Online, &expires, &item.Pending); err != nil {
+		if err := rows.Scan(&pos, &item.Agreed, &item.LastReceived, &item.Online, &expires, &item.Pending, &progress, &synced, &out.CheckedAt); err != nil {
 			return err
 		}
-		if pos != i+1 {
+		// 进度展示和冻结版本均以管理库时钟为准，避免本机时钟偏差导致资料提前失效。
+		if i == 0 {
+			until = out.CheckedAt.UTC().Add(15 * time.Minute)
+			if v.Until != nil && v.Until.Before(until) {
+				until = v.Until.UTC()
+			}
+		}
+		if pos != i+1 || (progress == nil) != (synced == nil) {
 			return access.ErrConflict
+		}
+		// 只复用当前声明已核实的代码和计数，存储中的异常内容不得直接返回给人员端。
+		if progress != nil {
+			g, ok := v.grant(item.Source, item.Sensor)
+			if !ok || !progress.validProgress(g.Product, g.Categories) {
+				return access.ErrConflict
+			}
+			item.Sync = &SyncStatus{SyncProgress: *progress, ReceivedAt: synced.UTC()}
 		}
 		if expires != nil && expires.Before(until) {
 			until = expires.UTC()
@@ -255,13 +276,21 @@ func Read(ctx context.Context, tx pgx.Tx, s access.Scope, db Reader, params url.
 	// 保留原请求用于上层审计，不在共享的查询对象上删除参数。
 	filters := make(url.Values, len(params))
 	for k, list := range params {
-		if k != "domain" && k != "version" && k != "export" {
+		if k != "domain" && k != "version" && k != "export" && k != "export_scope" {
 			filters[k] = list
 		}
 	}
 	q, err := analysisdb.FilterFrom(filters)
 	if err != nil {
 		return View{}, access.ErrInvalid
+	}
+	// 整份下载须显式说明类别并固定原版本。禁止混用页码或页长，以免无意中扩大下载范围。
+	if params.Has("export_scope") {
+		if export == "" || params.Get("export_scope") != "all" || filters.Has("tx_page") || filters.Has("alert_page") || filters.Has("limit") {
+			return View{}, access.ErrInvalid
+		}
+		q.ExportAll = export
+		filters.Set("export_scope", "all")
 	}
 	if q.NativeID != "" && !s.Allows("analysis.evidence") {
 		return View{}, access.ErrForbidden
@@ -315,7 +344,7 @@ func Read(ctx context.Context, tx pgx.Tx, s access.Scope, db Reader, params url.
 		}
 		return v.progressOnly(ctx, tx, out)
 	}
-	result, err := db.Query(ctx, t.scope, t.seal, q)
+	result, err := db.QuerySegments(ctx, t.scope, t.segments, q)
 	if err != nil {
 		if export != "" || ctx.Err() != nil {
 			return View{}, err
@@ -363,7 +392,7 @@ func restrict(r *analysisdb.Result, evidence bool, export string) {
 		r.TransactionStats = analysisdb.TransactionStats{}
 		r.Services, r.Statuses = []analysisdb.Group{}, []analysisdb.Group{}
 	}
-	// 文件仅含所选明细页及其统计，不带另一类资料决定的趋势范围和间隔。
+	// 文件仅含所选明细和统计，不带另一类资料决定的趋势范围和间隔。
 	if export != "" {
 		r.Trend = []analysisdb.Bucket{}
 		r.BucketSeconds = 0
@@ -384,18 +413,44 @@ func restrict(r *analysisdb.Result, evidence bool, export string) {
 	}
 }
 
-// Changes 为状态订阅生成授权和发布标记。内部编号只用于判断变化，绝不直接发给浏览器。
-func Changes(ctx context.Context, tx pgx.Tx, s access.Scope, domain string) (string, string, error) {
-	if !s.InDomain(domain) || !s.Allows("analysis.read") {
-		return "", "", access.ErrForbidden
+// ChangeState 仅供服务端比较同一人员同一域的变化，不将内部编号、统计和摘要传出订阅。
+type ChangeState struct {
+	Scope    string // 许可与规则摘要。变更时撤下旧资料。
+	Batch    string // 当前可用版本，失效时清空。
+	Progress string // 当前许可内的同步结果摘要，变化仅提示重查。
+}
+
+// Changes 核对范围、发布和同步结果。跳过序号与收到时间，内容相同的定时上报不反复提醒用户。
+func Changes(ctx context.Context, tx pgx.Tx, s access.Scope, domain string) (ChangeState, error) {
+	if !s.InDomain(domain) || !s.Allows("analysis.read") || s.Restricted {
+		return ChangeState{}, access.ErrForbidden
 	}
 	v, err := visible(ctx, tx, s.EnterpriseID, domain, false)
 	if err != nil || !v.Enabled {
-		return "", "", err
+		return ChangeState{}, err
 	}
+	state := ChangeState{Scope: hex.EncodeToString(v.Hash)}
 	t, err := selectTarget(ctx, tx, s, v, "")
-	if errors.Is(err, pgx.ErrNoRows) {
-		return hex.EncodeToString(v.Hash), "", nil
+	if err == nil {
+		state.Batch = t.scope.Batch
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return ChangeState{}, err
 	}
-	return hex.EncodeToString(v.Hash), t.scope.Batch, err
+	// 仅按当前规则中仍有效的观察点和来源许可比较。没有报告的点与已报告空页的点必须区分。
+	var sources, sensors []string
+	var revisions []int64
+	for _, g := range v.Grants {
+		if v.Active[g.Source] {
+			sources = append(sources, g.Source)
+			sensors = append(sensors, g.Sensor)
+			revisions = append(revisions, v.Revisions[g.Source])
+		}
+	}
+	err = tx.QueryRow(ctx, `SELECT coalesce(encode(sha256(convert_to(
+            jsonb_agg(jsonb_build_array(g.seq,a.sync_progress-'sequence') ORDER BY g.seq)::text,'UTF8')),'hex'),'')
+        FROM unnest($4::text[],$5::text[],$6::bigint[]) WITH ORDINALITY g(src,point,rev,seq)
+        JOIN security_platform.analysis_agreements a ON a.instance_id=g.src AND a.sensor=g.point AND a.source_revision=g.rev
+        WHERE a.enterprise_id=$1 AND a.domain_id=$2 AND a.revision=$3 AND a.sync_progress IS NOT NULL`,
+		v.EnterpriseID, domain, v.Rule.Revision, sources, sensors, revisions).Scan(&state.Progress)
+	return state, err
 }

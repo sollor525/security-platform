@@ -1,4 +1,4 @@
-// analysis-adapter 将标准输入中的一页脱敏观察转换为统一事件，不发起网络请求。
+// analysis-adapter 默认离线转换一页脱敏资料。显式使用 sync 子命令才启用本机同步。
 package main
 
 import (
@@ -12,7 +12,7 @@ import (
 	"github.com/sollor525/security-platform/internal/analysisadapter"
 )
 
-// main 只打印不含输入内容的错误，失败时退出码为 1，调用方必须丢弃本次输出。
+// main 只打印不含输入内容的错误。失败时退出码为 1，离线输出须丢弃，持续同步须保留原断点。
 func main() {
 	if err := run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -20,8 +20,17 @@ func main() {
 	}
 }
 
-// run 从单个配置文件与标准输入读取有限资料，校验全部记录后才输出，分页提示单独写出。
+// run 分派 IPS 与网关离线转换和本机同步，默认沿用 NDR-NG 的离线参数和标准输入。
 func run(args []string, in io.Reader, out, notice io.Writer) error {
+	if len(args) > 0 && args[0] == "ips" {
+		return ipsCommand(args[1:], in, out, notice)
+	}
+	if len(args) > 0 && args[0] == "segw" {
+		return segwCommand(args[1:], in, out, notice)
+	}
+	if len(args) > 0 && args[0] == "sync" {
+		return syncCommand(args[1:], out)
+	}
 	flags := flag.NewFlagSet("analysis-adapter", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	path := flags.String("config", "", "管理方已批准的来源映射文件")

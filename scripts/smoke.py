@@ -172,9 +172,14 @@ def verify(directory, test_storage, business=False, browser=False, recovery=Fals
             from analysis_check import verify_analysis
             # 分析样例使用不同的产品和人员许可，不与原有验收、迁移或恢复共用业务库。
             postgres("createdb", "-h", directory, "-p", "5432", "-U", "smoke", "analysis_trial")
+            benchmark = None
+            if capacity:
+                # 增量基准单独存放跨版资料，不参与后面的备份、恢复和业务计数。
+                postgres("createdb", "-h", directory, "-p", "5432", "-U", "smoke", "analysis_benchmark")
+                benchmark = connection + " dbname=analysis_benchmark"
             verify_analysis(dict(env, SP_DATABASE_URL=connection + " dbname=analysis_trial"),
                             serve, browser, capacity, race, contract is not None,
-                            (postgres, directory, connection) if recovery else None, test_storage, preview)
+                            (postgres, directory, connection) if recovery else None, test_storage, preview, benchmark)
             if preview:
                 return
         with serve(platform_env) as port:

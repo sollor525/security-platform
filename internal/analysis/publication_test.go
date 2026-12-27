@@ -29,11 +29,12 @@ import (
 // archive 仅替代分析库。跨库切换、授权、租约、清单及保全都在独立的 PostgreSQL 实库执行。
 // 写入和读取按测试步骤串行访问，交接测试用通道明确前一写入停止和恢复的时点。
 type archive struct {
-	data         map[analysisdb.Scope]analytics.Snapshot // 单个测试内按完整范围隔离的不可变快照。
-	last         analysisdb.Scope                        // 最近一次落地的写入，未必已经发布。
-	afterWrite   func(analysisdb.Scope) error            // 写入后、管理库提交前的受控停顿或故障。
-	afterRead    func() error                            // 管理层再次核权之前改变来源有效性。
-	beforeDelete func(analysisdb.Scope) error            // 清单解绑后、分析数据删除前的故障。
+	data         map[analysisdb.Scope]analytics.Snapshot            // 单个测试内按完整范围隔离的不可变快照。
+	last         analysisdb.Scope                                   // 最近一次落地的写入，未必已经发布。
+	afterWrite   func(analysisdb.Scope) error                       // 写入后、管理库提交前的受控停顿或故障。
+	afterCheck   func(analysisdb.Scope, []analysisdb.Segment) error // 核对完成后的提交故障。
+	afterRead    func() error                                       // 管理层再次核权之前改变来源有效性。
+	beforeDelete func(analysisdb.Scope) error                       // 清单解绑后、分析数据删除前的故障。
 }
 
 // manifest 用合成内容生成稳定摘要，模拟写入时返回、读取时复核的清单。
@@ -46,47 +47,91 @@ func manifest(snapshot analytics.Snapshot) (analysisdb.Seal, error) {
 	return analysisdb.Seal{Count: len(snapshot.Transactions) + len(snapshot.Alerts) + len(snapshot.Incidents), Digest: hex.EncodeToString(digest[:])}, nil
 }
 
-// Write 拒绝复用写入号。即使故障发生，已落地内容也保留给后续清理核对。
-func (a *archive) Write(_ context.Context, scope analysisdb.Scope, snapshot analytics.Snapshot) (analysisdb.Seal, error) {
-	if _, ok := a.data[scope]; ok {
-		return analysisdb.Seal{}, analysisdb.ErrMismatch
+// WriteSegments 拒绝复用任何片号。即使故障发生，已落地内容也保留给后续清理核对。
+func (a *archive) WriteSegments(_ context.Context, scope analysisdb.Scope, pieces []analysisdb.Piece) ([]analysisdb.Segment, error) {
+	a.last = scope
+	var result []analysisdb.Segment
+	for _, piece := range pieces {
+		key := scope
+		key.Batch = piece.Batch
+		if _, ok := a.data[key]; ok {
+			return nil, analysisdb.ErrMismatch
+		}
+		a.data[key] = piece.Snapshot
+		seal, err := manifest(piece.Snapshot)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, analysisdb.Segment{Batch: key.Batch, Seal: seal})
 	}
-	a.last, a.data[scope] = scope, snapshot
 	if a.afterWrite != nil {
 		if err := a.afterWrite(scope); err != nil {
-			return analysisdb.Seal{}, err
+			return nil, err
 		}
 	}
-	return manifest(snapshot)
+	return result, nil
 }
 
-// Query 只返回固定批次中用于权限核对的合成明细，复制切片以隔离人员脱敏处理。
-func (a *archive) Query(_ context.Context, scope analysisdb.Scope, expected analysisdb.Seal, _ analysisdb.Filter) (analysisdb.Result, error) {
-	s, ok := a.data[scope]
-	got, err := manifest(s)
-	if err != nil {
+// CheckSegments 核对逐片内容，允许在完整检查后模拟管理库已提交但应答中断。
+func (a *archive) CheckSegments(_ context.Context, scope analysisdb.Scope, segments []analysisdb.Segment) error {
+	if len(segments) == 0 {
+		return analysisdb.ErrMismatch
+	}
+	for _, piece := range segments {
+		key := scope
+		key.Batch = piece.Batch
+		s, ok := a.data[key]
+		got, err := manifest(s)
+		if err != nil {
+			return err
+		}
+		if !ok || got != piece.Seal {
+			return analysisdb.ErrMismatch
+		}
+	}
+	if a.afterCheck != nil {
+		return a.afterCheck(scope, segments)
+	}
+	return nil
+}
+
+// QuerySegments 只返回固定版本的合成明细，复制切片以隔离人员脱敏处理。
+func (a *archive) QuerySegments(ctx context.Context, scope analysisdb.Scope, segments []analysisdb.Segment, _ analysisdb.Filter) (analysisdb.Result, error) {
+	if err := a.CheckSegments(ctx, scope, segments); err != nil {
 		return analysisdb.Result{}, err
 	}
-	if !ok || got != expected {
-		return analysisdb.Result{}, analysisdb.ErrMismatch
+	var result analysisdb.Result
+	for _, piece := range segments {
+		scope.Batch = piece.Batch
+		s := a.data[scope]
+		result.Transactions = append(result.Transactions, s.Transactions...)
+		result.Alerts = append(result.Alerts, s.Alerts...)
 	}
 	if a.afterRead != nil {
 		if err := a.afterRead(); err != nil {
 			return analysisdb.Result{}, err
 		}
 	}
-	return analysisdb.Result{Transactions: append([]analytics.TransactionRow(nil), s.Transactions...)}, nil
+	return result, nil
 }
 
-// Delete 只能命中本次所选范围，可模拟维护进程失败后的重复清理。
-func (a *archive) Delete(_ context.Context, scope analysisdb.Scope) error {
+// DeleteSegments 仅移去管理库已解除全部引用的片，允许维护进程失败后重试。
+func (a *archive) DeleteSegments(_ context.Context, scope analysisdb.Scope, batches []string) error {
 	if a.beforeDelete != nil {
 		if err := a.beforeDelete(scope); err != nil {
 			return err
 		}
 	}
-	delete(a.data, scope)
+	for _, id := range batches {
+		scope.Batch = id
+		delete(a.data, scope)
+	}
 	return nil
+}
+
+// DeleteLegacy 兼容迁移前登记的单批测试数据，无旧表时视为已清理。
+func (a *archive) DeleteLegacy(ctx context.Context, scope analysisdb.Scope) error {
+	return a.DeleteSegments(ctx, scope, []string{scope.Batch})
 }
 
 // scenario 每次分配独立企业与随机合成来源，避免并行运行的其他用例复用证书或授权。
@@ -101,14 +146,19 @@ type scenario struct {
 	db       archive         // 受控的分析库应答。
 }
 
-// setup 使用脚本迁移后的独立数据库，不连接运行环境。账号和证书只在此测试中生效。
-func setup(t *testing.T) *scenario {
+// setup 为发布测试和基准创建独立企业、账号与证书。基准需先核实两个临时实例，再申请批量收件额度。
+func setup(t testing.TB) *scenario {
 	t.Helper()
 	dsn := os.Getenv("SP_TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("未指定 SP_TEST_DATABASE_URL，跳过分析发布实库检查")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	timeout := 30 * time.Second
+	_, benchmark := t.(*testing.B)
+	if benchmark {
+		timeout = 150 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), timeout)
 	t.Cleanup(cancel)
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
@@ -135,6 +185,11 @@ func setup(t *testing.T) *scenario {
 		}, Passwords: passwords,
 		Sources: []access.Source{{ID: "orders", Name: "订单", Kind: "product", Product: "nsm", Owner: "测试人员", State: "active",
 			Domains: []string{"east"}, CertificateSHA256: hex.EncodeToString(digest[:]), MaxBodyBytes: 4096, MaxPending: 100, MaxPendingBytes: 409600, RatePerSecond: 100, ReplaySeconds: 3600}}}
+	// 基准一次导入整批原件，保留普通用例的小额度以便验证积压限制。
+	if benchmark {
+		source := &f.config.Sources[0]
+		source.MaxPending, source.MaxPendingBytes, source.RatePerSecond = 10000, 64<<20, 10000
+	}
 	f.config.ExpectedRevision, err = access.Configure(ctx, pool, f.config)
 	if err != nil {
 		t.Fatal(err)
@@ -153,8 +208,8 @@ func setup(t *testing.T) *scenario {
 	return f
 }
 
-// configure 提交指定规则修订并用当前来源重新协商，任何一步不成立都中止测试。
-func (f *scenario) configure(t *testing.T) {
+// configure 提交指定规则修订并用当前来源重新协商，任何一步失败都中止测试或基准。
+func (f *scenario) configure(t testing.TB) {
 	t.Helper()
 	if err := analysis.Configure(f.ctx, f.pool, f.settings); err != nil {
 		t.Fatal(err)
@@ -164,8 +219,8 @@ func (f *scenario) configure(t *testing.T) {
 	f.request(t, "PUT", "capabilities", declaration, 200)
 }
 
-// request 在进程内以合成的已验证证书调用真实产品处理器，不建立网络连接。
-func (f *scenario) request(t *testing.T, method, path string, body any, status int) analysis.Progress {
+// request 在进程内以合成证书调用真实产品处理器，状态码或回执解析异常时终止当前用例。
+func (f *scenario) request(t testing.TB, method, path string, body any, status int) analysis.Progress {
 	t.Helper()
 	var raw []byte
 	if body != nil {
@@ -316,12 +371,8 @@ func TestPublicationFailure(t *testing.T) {
 	if f.submit(t, "first", 200) != receipt {
 		t.Fatal("原文重投改变了首次回执")
 	}
-	f.db.afterWrite = func(scope analysisdb.Scope) error {
-		seal, err := manifest(f.db.data[scope])
-		if err != nil {
-			return err
-		}
-		_, err = f.pool.Exec(f.ctx, `WITH written AS (
+	f.db.afterCheck = func(scope analysisdb.Scope, seal []analysisdb.Segment) error {
+		_, err := f.pool.Exec(f.ctx, `WITH written AS (
             UPDATE security_platform.analysis_batches SET phase='published',published_at=clock_timestamp(),seal=$2
             WHERE batch_id=$1 AND phase='building' RETURNING position,batch_id)
             UPDATE security_platform.analysis_domains d SET current_batch=written.batch_id,published=written.position,
@@ -329,6 +380,7 @@ func TestPublicationFailure(t *testing.T) {
 		return err
 	}
 	confirmed := f.publish(t)
+	f.db.afterCheck = nil
 	if v := f.view(t, "", "ready", 2); v.Pending != 0 || v.Result.Transactions[0].Retries+v.Result.Transactions[1].Retries != 1 {
 		t.Fatal("查回已发布清单后重复计量或仍有未处理原件")
 	}

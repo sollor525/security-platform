@@ -69,8 +69,10 @@ func Preserve(ctx context.Context, pool *pgxpool.Pool, r Preservation) error {
 
 // Deleter 仅供独立维护进程使用，普通查询者和发布者均无需删除权限。
 type Deleter interface {
-	// Delete 按范围删除并查证不存在残留。调用失败时必须可按原批次重试。
-	Delete(context.Context, analysisdb.Scope) error
+	// DeleteSegments 仅删除已无任何引用的片，失败时按原号重试。
+	DeleteSegments(context.Context, analysisdb.Scope, []string) error
+	// DeleteLegacy 只按旧版批号清理升级前的单表资料。
+	DeleteLegacy(context.Context, analysisdb.Scope) error
 }
 
 // Removed 统计本次已确认清理的原件和分析版本数，保全的原件及另一处理权的历史批次不在其中。
@@ -78,6 +80,12 @@ type Removed struct {
 	Originals int64 // PostgreSQL 已清空正文的过期原件数。
 	Batches   int   // ClickHouse 和管理清单均已核对并删除的批次数。
 }
+
+// dueForCleanup 供状态核对和清理共用。当前版仍有重算任务时保留引用，超时构建另等到两分钟以避开在途写入。
+const dueForCleanup = `(b.phase='published' AND (b.valid_until<=statement_timestamp() OR b.revision<>d.revision)
+            AND (d.current_batch IS DISTINCT FROM b.batch_id OR d.lease_until IS NULL OR d.lease_until<=statement_timestamp()) OR
+        b.phase='building' AND b.as_of<=statement_timestamp()-interval '2 minutes'
+            AND (d.lease IS DISTINCT FROM b.batch_id OR d.lease_until<=statement_timestamp()))`
 
 // detach 先撤下不可读的批次，再交给分析库清理。即使网络中断，下一次仍按相同写入号核对。
 func detach(ctx context.Context, tx pgx.Tx, enterprise, domain string, counts *Removed) ([]string, error) {
@@ -90,7 +98,7 @@ func detach(ctx context.Context, tx pgx.Tx, enterprise, domain string, counts *R
 		return nil, access.ErrForbidden
 	}
 	// 只清除到期且未保全的受限正文。查重所需的交付号、摘要及首次受理凭据继续保留。
-	tag, err = tx.Exec(ctx, `UPDATE security_platform.analysis_events SET original=NULL
+	tag, err = tx.Exec(ctx, `UPDATE security_platform.analysis_events SET original=NULL,related_keys=NULL
         WHERE enterprise_id=$1 AND domain_id=$2 AND expires_at<=clock_timestamp()
         AND hold_ticket IS NULL AND original IS NOT NULL`, enterprise, domain)
 	if err != nil {
@@ -102,10 +110,7 @@ func detach(ctx context.Context, tx pgx.Tx, enterprise, domain string, counts *R
         FROM security_platform.analysis_domains d,security_platform.service_control c
         WHERE b.enterprise_id=$1 AND b.domain_id=$2 AND coalesce(b.cleanup_owner,b.writer_id)=c.writer_id
           AND b.enterprise_id=d.enterprise_id AND b.domain_id=d.domain_id
-          AND (b.phase='published' AND (b.valid_until<=clock_timestamp() OR b.revision<>d.revision) OR
-            b.phase='building' AND b.as_of<=clock_timestamp()-interval '2 minutes'
-                AND (d.lease IS DISTINCT FROM b.batch_id OR d.lease_until<=clock_timestamp()))
-        `, enterprise, domain)
+          AND `+dueForCleanup, enterprise, domain)
 	if err != nil {
 		return nil, err
 	}
@@ -120,12 +125,16 @@ func detach(ctx context.Context, tx pgx.Tx, enterprise, domain string, counts *R
 	if err != nil || len(ids) == 0 {
 		return nil, err
 	}
-	_, err = tx.Exec(ctx, `UPDATE security_platform.analysis_domains SET current_batch=NULL,published=0
+	tag, err = tx.Exec(ctx, `UPDATE security_platform.analysis_domains SET current_batch=NULL,published=0
         WHERE enterprise_id=$1 AND domain_id=$2 AND current_batch=ANY($3::text[])`, enterprise, domain, ids)
+	if err == nil && tag.RowsAffected() != 0 {
+		_, err = tx.Exec(ctx, `DELETE FROM security_platform.analysis_dependencies
+            WHERE enterprise_id=$1 AND domain_id=$2`, enterprise, domain)
+	}
 	return ids, err
 }
 
-// Clean 仅清理一域。先提交停止可见的清单，再逐批删除分析行，最后删除其分页编号和清单。返回累计完成量和首个错误。
+// Clean 先撤下过期版本，再逐版释放引用。仅删除没有其他引用的片，返回已完成数量和首个错误。
 func Clean(ctx context.Context, pool *pgxpool.Pool, db Deleter, enterprise, domain string) (Removed, error) {
 	var counts Removed
 	if !identifier.MatchString(domain) {
@@ -148,15 +157,35 @@ func Clean(ctx context.Context, pool *pgxpool.Pool, db Deleter, enterprise, doma
 		finish, stop := context.WithTimeout(ctx, 28*time.Second)
 		removed := false
 		err := access.WithOperator(finish, pool, enterprise, "analysis.purge", domain+":"+id, func(tx pgx.Tx) error {
-			tag, err := tx.Exec(finish, `SELECT 1 FROM security_platform.analysis_batches b
-                JOIN security_platform.service_control c ON coalesce(b.cleanup_owner,b.writer_id)=c.writer_id WHERE batch_id=$1 AND phase='purging'
-                AND enterprise_id=$2 AND domain_id=$3 FOR UPDATE OF b SKIP LOCKED`, id, enterprise, domain)
-			if err != nil || tag.RowsAffected() == 0 {
+			// 同域只允许一个清理事务判断最后引用。否则两次并发清理可能各自以为另一版还会保留共用片。
+			// 该锁仅供清理使用。新发布只能继承当前版，且在域锁内先登记构建中引用，再释放当前版。
+			if _, err := tx.Exec(finish, `SELECT pg_advisory_xact_lock(hashtextextended('analysis.purge/'||$1::text||'/'||$2::text,0))`, enterprise, domain); err != nil {
 				return err
 			}
-			// 给删除后的核对及失败审计留出时间，外部请求超时则保留待清理标记。
+			var legacy bool
+			var ids []string
+			err := tx.QueryRow(finish, `SELECT b.segments IS NULL,ARRAY(
+                    SELECT part FROM unnest(b.segments) part WHERE NOT EXISTS (
+                        SELECT 1 FROM security_platform.analysis_batches other
+                        WHERE other.enterprise_id=b.enterprise_id AND other.domain_id=b.domain_id
+                        AND other.batch_id<>b.batch_id AND part=ANY(other.segments)))
+                FROM security_platform.analysis_batches b
+                JOIN security_platform.service_control c ON coalesce(b.cleanup_owner,b.writer_id)=c.writer_id
+                WHERE b.batch_id=$1 AND b.phase='purging' AND b.enterprise_id=$2 AND b.domain_id=$3
+                FOR UPDATE OF b`, id, enterprise, domain).Scan(&legacy, &ids)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			// 给删除后的核对及失败审计留出时间，外部请求超时则保留清单和清理标记。
 			attempt, cancel := context.WithTimeout(finish, 22*time.Second)
-			err = db.Delete(attempt, batch)
+			if legacy {
+				err = db.DeleteLegacy(attempt, batch)
+			} else if len(ids) > 0 {
+				err = db.DeleteSegments(attempt, batch, ids)
+			}
 			cancel()
 			if err != nil {
 				return err
@@ -164,7 +193,7 @@ func Clean(ctx context.Context, pool *pgxpool.Pool, db Deleter, enterprise, doma
 			if _, err := tx.Exec(finish, `DELETE FROM security_platform.analysis_views WHERE batch_id=$1`, id); err != nil {
 				return err
 			}
-			tag, err = tx.Exec(finish, `DELETE FROM security_platform.analysis_batches WHERE batch_id=$1 AND phase='purging'`, id)
+			tag, err := tx.Exec(finish, `DELETE FROM security_platform.analysis_batches WHERE batch_id=$1 AND phase='purging'`, id)
 			removed = err == nil && tag.RowsAffected() == 1
 			return err
 		})

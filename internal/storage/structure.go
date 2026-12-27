@@ -22,7 +22,7 @@ var requiredTables = []string{
 	"connector_positions",
 	"service_control", "recovery_history",
 	"analysis_policies", "analysis_domains", "analysis_agreements", "analysis_events", "analysis_batches", "analysis_views",
-	"analysis_quota",
+	"analysis_quota", "analysis_dependencies",
 }
 
 var requiredViews = []string{"retention_catalogue"}

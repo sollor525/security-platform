@@ -1,0 +1,59 @@
+{
+    "declaration": {
+        "schema_version": "2.0",
+        "product": "ndr-ng",
+        "product_version": "sample-1",
+        "instance_id": "net-a",
+        "domain": "east-prod",
+        "sensor": "point-a",
+        "policy_revision": 1,
+        "categories": [
+            "transaction.observed",
+            "alert.observed"
+        ],
+        "mode": "read_only"
+    },
+    "source_epoch": "export-1",
+    "source": {
+        "endpoint": {
+            "address": "127.0.0.1:9444",
+            "ca_file": "/etc/analysis-adapter/ndr-ca.pem",
+            "basic_file": "/etc/analysis-adapter/ndr-reader.json"
+        },
+        "mapping": {
+            "instance_id": "net-a",
+            "source_epoch": "export-1",
+            "domain": "east-prod",
+            "sensor": "point-a",
+            "transaction_transports": [
+                "tcp",
+                "tls"
+            ],
+            "alert_time_verified": true,
+            "signatures": [
+                {
+                    "id": "ndr:DEMO_ORDER",
+                    "release": "7",
+                    "levels": {
+                        "3": "high"
+                    },
+                    "verified": true,
+                    "transaction_reference": true
+                }
+            ]
+        },
+        "page_size": 50,
+        "alerts_from": "2026-12-20T07:59:00Z",
+        "overlap_seconds": 300
+    },
+    "destination": {
+        "address": "127.0.0.1:9443",
+        "ca_file": "/etc/analysis-adapter/platform-ca.pem",
+        "cert_file": "/etc/analysis-adapter/net-a.pem",
+        "key_file": "/etc/analysis-adapter/net-a.key"
+    },
+    "state_dir": "/var/lib/analysis-adapter/net-a",
+    "interval_seconds": 60,
+    "max_pages": 100,
+    "valid_until": "2027-01-31T00:00:00Z"
+}

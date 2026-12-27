@@ -6,8 +6,34 @@ import subprocess
 
 from acceptance import PLATFORM, ROOT, login, require, run
 from analysis_check import DOMAIN, TABLE, expect_failure, fixture, negotiate, product_client, read, submit, write
-from analysis_check import postgres as query_source
+from analysis_check import domain_status, progress, postgres as query_source
 from analysis_instance import execute
+
+
+def verify_restart(env, offline, target, worker, writer, east, clients, version):
+    """停止本次临时分析库。验证管理库仍能接收补件，失败的发布不改变读版本，重启不会隐式发布。"""
+    before = read(east, version=version)
+    ops = east.call("/operations?domain=east-prod")
+    with offline():
+        unavailable = read(east, version=version)
+        require(unavailable["status"] == "unavailable" and unavailable["result"] is None,
+                "停库时显示了未核实的旧结果或零值")
+        read(east, 503, version=version, export="alerts", export_scope="all")
+        late = submit(clients, fixture("late")["events"][0])
+        expect_failure(writer, "失败", *worker)
+        current = east.call("/operations?domain=east-prod")
+        require(ops["cases"] and current["cases"] == ops["cases"] and current["incidents"] == ops["incidents"],
+                "分析库停机导致管理库工单或事件变化")
+        info = domain_status(env, target)
+        require(info["pending_deliveries"] == 1 and not info["publishing"] and progress(clients, late) == "verified",
+                "分析库停机导致补件丢失、领取未释放或提前确认发布")
+    # 不重建、不重启平台进程，先查同一旧版本，核实连接恢复与持久化明细。
+    restored = read(east, version=version)
+    require(restored["status"] == "delayed" and restored["version"] == version and restored["pending"] == 1
+            and before["result"] == restored["result"] and progress(clients, late) == "verified",
+            "重启后原数据、读版本或补交位置发生未经核实的变化")
+    print("通过 ClickHouse 停机、旧版拒读、工单查阅、补件受理、失败发布及原目录重启核对", flush=True)
+    return late
 
 
 def state(env, *args):
@@ -122,15 +148,21 @@ def verify_restore(env, roles, work, recovery, config, passwords, holds, serve, 
         run(dict(env, **roles["sp_writer"]), *worker)
         require(read(user, clock="received")["result"] == live["result"], "换主重建后结果不一致")
         run(dict(env, **roles["default"]), "analysis-clean", *target)
-        require(evidence_counts(roles) == 3, "换主清理影响了其他库的新批次，或同库旧版没有回收")
+        verify_references(roles, env, restored)
         current_ops = user.call("/operations?domain=east-prod")
         require(ops["cases"] == current_ops["cases"] and ops["deliveries"] == current_ops["deliveries"],
                 "重建或换主造成重复派单或投递")
     print("通过分析异库还原、旧许可关闭、保全回读、当前范围重建、同库换主及跨库清理隔离", flush=True)
 
 
-def evidence_counts(roles):
-    """当前源库只剩重建的一版，还原库保留初始空版和一份重新授权的单源版本。"""
-    status, body = execute(roles["sp_reader"], f"SELECT uniqExact(batch) FROM {TABLE} WHERE domain='{DOMAIN}' AND kind='m'")
-    require(status == 200, "核对清理批次失败")
-    return int(body)
+def verify_references(roles, env, restored):
+    """只计各自接管后发布的片。逐号比对两库清单，避免多删、漏删相抵后误判成功。"""
+    query = """SELECT DISTINCT unnest(b.segments) FROM security_platform.analysis_batches b
+        JOIN security_platform.service_control c ON b.writer_id=c.writer_id
+        WHERE b.domain_id='east-prod' AND b.phase='published'"""
+    live = set(query_source(env, query).split())
+    other = set(query_source(restored, query).split())
+    require(live and other and live.isdisjoint(other), "恢复后的两库不应共用新发布片")
+    status, body = execute(roles["sp_reader"], f"SELECT DISTINCT batch FROM {TABLE} WHERE domain='{DOMAIN}' AND kind='m'")
+    require(status == 200 and set(body.decode().split()) == live | other,
+            "换主清理影响了其他库的新片，或同库无引用的旧片没有回收")

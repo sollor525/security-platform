@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import { ArrowLeft, ArrowUpRight, ChevronLeft, ChevronRight, ClipboardPlus, Search, X } from '@lucide/vue'
 import { localTime, type Scope } from './client'
 import { useResource } from './useResource'
@@ -12,7 +12,7 @@ const props = defineProps<{
     domain: string                   // 已选择的唯一观察域。
     refresh: number                  // 主动刷新时递增。
     section: 'incidents' | 'cases'   // 两个菜单分别进入事件和工单。
-    selected?: string                // 从总览跳转时，在本次授权结果中重新定位。
+    selected?: string                // 从其他页面跳转时，仅在本次授权结果中重新定位。
 }>()
 const emit = defineEmits<{ asset: [id: string] }>()
 const { result, loading, error, reload } = useResource<Snapshot>(
@@ -32,7 +32,9 @@ const tab = ref<Section>(props.section === 'cases' ? 'cases' :
     start.startsWith('risk/') ? 'risks' : start.startsWith('finding/') ? 'findings' : 'incidents')
 const page = ref(0)
 const query = ref('')
-const selected = ref(start.slice(start.indexOf('/') + 1))
+const target = ref(start.slice(start.indexOf('/') + 1)) // 跳转指定的编号，用户主动浏览后不再沿用。
+const selected = ref('') // 只显示当前台账中确实存在的目标。
+const detailHeading = ref<HTMLElement>() // 从其他页面进入时，供键盘和读屏用户直接定位详情。
 const editor = shallowRef<InstanceType<typeof OperationEditor>['$props']>()
 const completed = ref('')
 const canManage = computed(() => !props.scope.restricted && props.scope.permissions.includes('cases.manage'))
@@ -63,8 +65,10 @@ const matches = computed(() => {
             })
             break
         case 'risks':
+            // 不同对象可共用运行号和公告。台账可读时把对象号放进按钮文字，读屏时也能区分。
             for (const x of r.risks) rows.push({
-                id: x.id, title: x.runtime_id, note: x.bulletin, value: label(x.applicability),
+                id: x.id, title: x.runtime_id, note: canReadAsset.value ? x.bulletin + ' · 对象 ' + x.object_id : x.bulletin,
+                value: label(x.applicability),
                 state: x.applicability === 'unknown' ? '待核实' : label(x.coverage),
                 tone: x.coverage === 'full' ? 'ok' : x.coverage === 'none' ? 'fault' : x.coverage === 'not_applicable' ? 'neutral' : '',
                 extra: x.object_id,
@@ -94,6 +98,18 @@ const object = computed(() => incident.value?.object_id || finding.value?.object
 const changes = computed(() => result.value?.history.filter(c => c.kind === tab.value.slice(0, -1) && c.id === selected.value) ?? [])
 const notices = computed(() => result.value?.deliveries.filter(d => d.case_id === ticket.value?.id) ?? [])
 
+// 同时有事件和台账读取权时才按对象列出风险。对象可能是业务服务，不按运行实例、公告或业务名称推断。
+const objectRisks = computed(() => {
+    const snapshot = result.value
+    const id = incident.value?.object_id
+    if (!canReadAsset.value || !id || !snapshot || snapshot.domain !== props.domain) return []
+    return snapshot.risks.filter(item => item.object_id === id)
+})
+const riskOffset = ref(0) // 仅用于事件详情中的风险列表，不改变主表页码。
+const riskRows = computed(() => objectRisks.value.slice(riskOffset.value, riskOffset.value + pageSize))
+// 切换事件或更新台账后，旧页码可能落在新列表之外。
+watch(objectRisks, () => { riskOffset.value = 0 })
+
 // 在页面上解释可用动作。无审批权限、申请人本人和当前负责人都看不到自批按钮。
 const operations = computed(() => {
     const c = ticket.value
@@ -120,13 +136,28 @@ const operations = computed(() => {
     return available
 })
 
+// 手动选择或关闭详情后，刷新不再返回之前的跳转目标。
+function select(id = '') {
+    target.value = ''
+    selected.value = id
+}
+
 // 从列表跳到相关事件、风险或原始事实时，清除会挡住目标的筛选条件。
 function show(section: Section, id = '') {
     tab.value = section
     query.value = ''
-    selected.value = id
+    select(id)
     page.value = id ? Math.max(0, Math.floor(matches.value.findIndex(item => item.id === id) / pageSize)) : 0
     completed.value = ''
+}
+
+// 跳转前再次确认风险属于当前对象。沿用已授权的风险详情，不额外查询或提交处置。
+async function showRisk(id: string) {
+    if (loading.value || !objectRisks.value.some(item => item.id === id)) return
+    show('risks', id)
+    target.value = id
+    await nextTick()
+    if (selected.value === id) detailHeading.value?.focus()
 }
 
 // 桌面自动打开当前页第一行，窄屏先展示列表，用户选择后切换为完整详情。
@@ -137,13 +168,20 @@ function initial() {
 // 分页只改变浏览位置，不改变当前统计的授权范围。
 function move(delta: number) {
     page.value += delta
-    selected.value = initial()
+    select(initial())
 }
 
+// 指定目标已不在当前台账时保留列表和提示，避免把第一行的办理操作误认为属于该目标。
 watch(matches, items => {
-    const index = items.findIndex(x => x.id === selected.value)
+    const id = target.value || selected.value
+    const index = items.findIndex(x => x.id === id)
     page.value = index < 0 ? 0 : Math.floor(index / pageSize)
-    if (index < 0) selected.value = initial()
+    if (target.value) selected.value = index < 0 ? '' : id
+    else if (index < 0) selected.value = initial()
+})
+// 仅跳转首次显示详情时转移焦点，普通刷新不会打断用户阅读。
+watch(detailHeading, heading => {
+    if (target.value) heading?.focus({ preventScroll: true })
 })
 watch(() => [props.section, props.domain], () => {
     editor.value = undefined
@@ -191,6 +229,7 @@ function saved(next: Snapshot) {
                 <button v-for="key in (['incidents', 'findings', 'risks'] as const)" :key="key" :aria-pressed="tab === key" @click="show(key)">{{ tabs[key] }}</button>
             </div>
             <p v-if="result.summary.incomplete" class="notice">部分对象的关联候选达到上限，请结合原件复核。</p>
+            <p v-if="target && !selected" class="notice" role="status">当前台账未找到指定记录，请返回原页面重新核对。</p>
             <div v-if="tab === 'risks' && coverage" class="panel op-coverage">
                 <div>
                     <strong>完整覆盖 {{ coverage.affected ? coverage.full + ' / ' + coverage.affected : '不适用' }}</strong>
@@ -207,7 +246,7 @@ function saved(next: Snapshot) {
                 </div>
             </div>
             <div class="op-filters actions">
-                <label class="field"><Search aria-hidden="true" /><input v-model="query" type="search" :aria-label="'搜索' + tabs[tab]" placeholder="搜索编号、对象或状态"></label>
+                <label class="field"><Search aria-hidden="true" /><input v-model="query" type="search" :aria-label="'搜索' + tabs[tab]" placeholder="搜索编号、对象或状态" @input="target = ''"></label>
                 <span v-if="tab === 'cases'" class="caption">{{ result.summary.open_cases }} 张待办 · {{ result.summary.overdue }} 张逾期</span>
                 <span v-else-if="tab !== 'risks'" class="caption">{{ result.summary.incidents }} 起事件 · {{ result.summary.findings }} 条记录 · {{ result.summary.duplicates }} 份同源副本 · {{ result.summary.clues }} 条待核实</span>
             </div>
@@ -217,8 +256,9 @@ function saved(next: Snapshot) {
                         <table>
                             <thead><tr><th v-for="name in columns[tab]" :key="name">{{ name }}</th></tr></thead>
                             <tbody>
-                                <tr v-for="x in rows" :key="x.id" :class="{ chosen: x.id === selected }" class="selectable" @click="selected = x.id">
-                                    <td><button class="op-row" :aria-pressed="x.id === selected" @click.stop="selected = x.id">
+                                <tr v-for="x in rows" :key="x.id" :class="{ chosen: x.id === selected }" class="selectable" @click="select(x.id)">
+                                    <td><button class="op-row" :aria-pressed="x.id === selected" @click.stop="select(x.id)"
+                                        :aria-label="tab === 'risks' && canReadAsset ? x.title + ' · ' + x.note : undefined">
                                         {{ x.title }}<small>{{ x.note }}</small>
                                     </button></td>
                                     <td>{{ x.value }}</td>
@@ -237,9 +277,9 @@ function saved(next: Snapshot) {
                 </section>
                 <aside v-if="selected" class="panel padded op-detail" :aria-label="tabs[tab] + '详情'">
                     <div class="split-title">
-                        <button class="icon op-back" aria-label="返回列表" @click="selected = ''"><ArrowLeft /></button>
-                        <h2>{{ tab === 'cases' ? '工单详情' : tabs[tab] }}</h2>
-                        <button class="icon" aria-label="关闭详情" @click="selected = ''"><X /></button>
+                        <button class="icon op-back" aria-label="返回列表" @click="select()"><ArrowLeft /></button>
+                        <h2 ref="detailHeading" tabindex="-1">{{ tab === 'cases' ? '工单详情' : tabs[tab] }}</h2>
+                        <button class="icon" aria-label="关闭详情" @click="select()"><X /></button>
                     </div>
                     <p v-if="incident?.needs_review" class="notice">原判断后收到新证据，请复核。</p>
                     <dl class="details">
@@ -285,6 +325,26 @@ function saved(next: Snapshot) {
                     <div v-if="operations.length" class="actions op-actions">
                         <button v-for="(key,index) in operations" :key="key" :class="{ outline: index === 0 }" :disabled="loading" @click="edit(key)">{{ actions[key] }}</button>
                     </div>
+                    <section v-if="objectRisks.length" class="op-section" aria-label="同一对象的风险">
+                        <h3>同一对象的风险（{{ objectRisks.length }}）</h3>
+                        <p class="caption">仅按本域对象编号核对，不能据此判断事件成因。</p>
+                        <article v-for="item in riskRows" :key="item.id">
+                            <strong>{{ item.runtime_id }} · {{ item.bulletin }}</strong>
+                            <p v-if="item.conflict || item.stale">
+                                <span v-if="item.conflict">来源判断不同，需复核。</span>
+                                <span v-if="item.stale">依据已过期，效果未知。</span>
+                            </p>
+                            <p v-else>{{ label(item.applicability) }} · {{ label(item.coverage) }}</p>
+                            <button class="link" :aria-label="'查看执行与复测依据 ' + item.id" :disabled="loading" @click="showRisk(item.id)">
+                                查看执行与复测依据<ArrowUpRight aria-hidden="true" />
+                            </button>
+                        </article>
+                        <div v-if="objectRisks.length > pageSize" class="actions">
+                            <button aria-label="上一页同一对象的风险" :disabled="!riskOffset" @click="riskOffset -= pageSize"><ChevronLeft /></button>
+                            {{ riskOffset + 1 }}–{{ riskOffset + riskRows.length }} / {{ objectRisks.length }}
+                            <button aria-label="下一页同一对象的风险" :disabled="riskOffset + pageSize >= objectRisks.length" @click="riskOffset += pageSize"><ChevronRight /></button>
+                        </div>
+                    </section>
                     <section v-if="evidence.length" class="op-section">
                         <h3>证据时间线</h3>
                         <article v-for="f in evidence" :key="f.id">

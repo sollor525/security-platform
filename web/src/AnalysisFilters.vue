@@ -28,7 +28,7 @@ const more = ref(hasExtra(props.applied))
 
 // 展开会影响结果的附加字段，避免在用户不知情时使用看不见的筛选条件。
 function hasExtra(values: Filters) {
-    return Object.keys(values).some(key => values[key] && !['clock', 'from', 'to'].includes(key))
+    return Object.keys(values).some(key => values[key] && !['clock', 'from', 'to', 'bucket'].includes(key))
 }
 
 // 翻页保留条件，趋势或排行下查时同步新的时段和字段。
@@ -45,14 +45,24 @@ watch(form, values => {
     issue.value = ''
 }, { deep: true })
 
-// 时间必须成对输入。接口只接受脱敏别名，避免把路径、参数或业务内容放进请求。
+// 时间必须成对输入。固定趋势间隔按世界时核对首尾部分时段，接口只允许使用脱敏标识。
 function submit() {
     const values = form.value
+    if (values.bucket && (!values.from || !values.to)) {
+        issue.value = '选择固定趋势间隔时，请填写起始和结束时间。'
+        return
+    }
     if (values.from || values.to) {
         const start = Date.parse(values.from)
         const end = Date.parse(values.to)
         if (!(start >= Date.UTC(2000, 0) && start < end && end <= Date.UTC(2100, 0))) {
             issue.value = '请同时填写起止时间，起点须早于终点，范围为世界时 2000 至 2099 年。'
+            return
+        }
+        // 终点不在本次计量范围内。恰好落在边界上时不多占一段。
+        const width = values.bucket === 'minute' ? 60000 : values.bucket === 'hour' ? 3600000 : 86400000
+        if (values.bucket && Math.ceil(end / width) - Math.floor(start / width) > 120) {
+            issue.value = '最多显示 120 个时段。请缩短时间范围或选择更长的趋势间隔。'
             return
         }
     }
@@ -88,6 +98,14 @@ function submit() {
             </label>
             <label>起始时间<input v-model="form.from" type="datetime-local" step="any"></label>
             <label>结束时间（不含）<input v-model="form.to" type="datetime-local" step="any"></label>
+            <label>趋势间隔
+                <select v-model="form.bucket" aria-label="趋势间隔">
+                    <option value="">自动</option>
+                    <option value="minute">每分钟</option>
+                    <option value="hour">每小时</option>
+                    <option value="day">每天</option>
+                </select>
+            </label>
             <div class="actions">
                 <button type="button" aria-controls="analysis-extra" :aria-expanded="more" @click="more = !more">
                     <SlidersHorizontal />筛选<span v-if="hasExtra(form)">已设</span><ChevronDown :class="{ flipped: more }" />
@@ -166,7 +184,7 @@ function submit() {
                 </label>
             </template>
         </div>
-        <p class="caption">{{ zone }} · 留空查询整版。{{ form.clock === 'observed' ? '时间未知的记录可按首次接收时间找回。' : '按首次接收统计，不能据此判断发生顺序。' }}</p>
+        <p class="caption">{{ zone }} · {{ form.bucket ? '按世界时划分，最多 120 段。' : '留空查询整版。' }}{{ form.clock === 'observed' ? '时间未知的记录可按首次接收时间找回。' : '按首次接收统计，不能据此判断发生顺序。' }}</p>
         <p v-if="issue" role="alert">{{ issue }}</p>
     </form>
 </template>
@@ -180,7 +198,7 @@ function submit() {
     display: grid;
     gap: 12px;
     align-items: end;
-    grid-template-columns: minmax(148px, .8fr) repeat(2, minmax(210px, 1fr)) auto;
+    grid-template-columns: minmax(136px, .8fr) repeat(2, minmax(210px, 1fr)) minmax(106px, .65fr) auto;
 }
 
 .analysis-extra {
@@ -209,9 +227,14 @@ p {
     margin: 10px 0 0;
 }
 
-@media (max-width: 1240px) {
+@media (max-width: 1320px) {
     .analysis-window {
         grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .actions {
+        grid-column: 1 / -1;
+        justify-content: flex-end;
     }
 }
 

@@ -112,9 +112,10 @@ func Negotiate(ctx context.Context, tx pgx.Tx, s access.Source, raw []byte) (Agr
 
 // Permit 是已协商事件在短事务内的许可，位置只在同一观察域使用。
 type Permit struct {
-	ReferenceScope   string // 首次获准的尝试号或映射范围，不涉及跨产品依据时为空。
-	Revision         int64  // 管理侧已核对的设置修订。
-	RetentionSeconds int    // 首次接收时确定的原件在线期限，单位为秒。
+	RelatedKeys      []string // 同一修订下可能受影响的其他身份摘要，至多三个。
+	ReferenceScope   string   // 首次获准的尝试号或映射范围，不涉及跨产品依据时为空。
+	Revision         int64    // 管理侧已核对的设置修订。
+	RetentionSeconds int      // 首次接收时确定的原件在线期限，单位为秒。
 }
 
 // endpointGrant 把受信观察点、尝试号范围及来源当前许可修订绑定。已校验的标识不含分隔符。
@@ -193,7 +194,8 @@ func Authorize(ctx context.Context, tx pgx.Tx, s access.Source, e Event) (Permit
 	if _, err := v.allowed(s, e.Header); err != nil {
 		return Permit{}, err
 	}
-	if !v.admissible(e.observation(time.Now(), 0), e.Category) {
+	o := e.observation(time.Now(), 0)
+	if !v.admissible(o, e.Category) {
 		return Permit{}, access.ErrForbidden
 	}
 	tag, err = tx.Exec(ctx, `SELECT 1 FROM security_platform.analysis_agreements WHERE enterprise_id=$1 AND domain_id=$2
@@ -205,7 +207,9 @@ func Authorize(ctx context.Context, tx pgx.Tx, s access.Source, e Event) (Permit
 	if tag.RowsAffected() != 1 {
 		return Permit{}, access.ErrForbidden
 	}
-	return Permit{Revision: v.Rule.Revision, RetentionSeconds: v.RetentionSeconds, ReferenceScope: v.referenceScope(e.observation(time.Now(), 0))}, nil
+	// 首项对象编号另存于修订记录。初次受理时固定其他端点，避免后续积压时在域锁内反复解析原文。
+	return Permit{Revision: v.Rule.Revision, RetentionSeconds: v.RetentionSeconds, ReferenceScope: v.referenceScope(o),
+		RelatedKeys: analytics.Dependencies(v.Rule, o)[1:]}, nil
 }
 
 // Progress 给来源按回执查收件与分析进度，不向产品返回任何人员可见的关联内容。

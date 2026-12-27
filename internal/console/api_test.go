@@ -14,7 +14,31 @@ import (
 	"github.com/sollor525/security-platform/internal/access"
 )
 
-// TestQuery 允许显式选择全部可见域；有歧义的参数不能悄悄退回全部范围。
+// TestWholeExportLimit 核对第二次整份下载不会占用交互查询名额，查询已满时也会归还下载名额。
+func TestWholeExportLimit(t *testing.T) {
+	a := &api{mux: http.NewServeMux(), analysisSlots: make(chan struct{}, 2), wholeExport: make(chan struct{}, 1)}
+	a.register("GET /api/v1/analysis", "analysis.read", "analysis.read", "domain version export export_scope", nil)
+	for _, busy := range []bool{true, false} {
+		if busy {
+			a.wholeExport <- struct{}{}
+		} else {
+			a.analysisSlots <- struct{}{}
+			a.analysisSlots <- struct{}{}
+		}
+		full, all := len(a.wholeExport), len(a.analysisSlots)
+		req := httptest.NewRequest("GET", "/api/v1/analysis?domain=east&version=v&export=alerts&export_scope=all", nil)
+		w := httptest.NewRecorder()
+		a.mux.ServeHTTP(w, req)
+		if w.Code != 429 || w.Header().Get("Retry-After") == "" || len(a.wholeExport) != full || len(a.analysisSlots) != all {
+			t.Fatalf("超出并发上限应立即拒绝并归还额度，实际 %d", w.Code)
+		}
+		if busy {
+			<-a.wholeExport
+		}
+	}
+}
+
+// TestQuery 允许显式选择全部可见域。有歧义的参数不能悄悄退回全部范围。
 func TestQuery(t *testing.T) {
 	for _, raw := range []string{"domain", "=x", "domain=x&", "domain=x&domain=y", "domain=x&%64omain=x",
 		"domain=%", "domain=%FF", "domain=+east", "domain=east%00", "Domain=east", "domain+at=x",

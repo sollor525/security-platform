@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { localTime } from './client'
-import { localInput, term, type Bucket, type Filters, type Group, type Result, type Section } from './analysis'
+import { localInput, term, type AlertStats, type Bucket, type Filters, type Group, type Result, type Section } from './analysis'
 
 // 两张图都用服务端的同版汇总。图表筛选只改变当前视角，不重新取得最新版本。
 const props = defineProps<{
@@ -17,11 +17,24 @@ const emit = defineEmits<{
 const transaction = props.section === 'transactions'
 const rank = ref(transaction ? 'service' : 'rule')
 const highlight = ref<Bucket>()
-const buckets = computed(() => props.result.trend?.filter(b => count(b) > 0) ?? [])
+// 每项都使用服务端的同版分段统计。各通道交付与核实后的告警是不同数量，不能当作一根堆叠柱。
+const metrics: Record<keyof AlertStats, string> = {
+    findings: '独立告警', deliveries: '首次交付', copies: '渠道副本', retries: '同件重投', alerts: '告警明细',
+    clues: '待核线索', suppressed: '已抑制', calls: '关联调用', incidents: '关联事件',
+}
+const metric = ref<keyof AlertStats>(props.result.alert_stats.findings ? 'findings' : 'deliveries')
+// 自动间隔也固定横轴。切换到副本等稀疏指标时，用户仍能与同一时段的告警量对照。
+const present = computed(() => props.result.trend.filter(b => transaction ? b.requests > 0 : b.deliveries > 0 || b.alerts > 0))
+const buckets = computed(() => present.value.filter(b => count(b) > 0))
 const width = computed(() => props.result.bucket_seconds * 1000)
 const max = computed(() => Math.max(1, ...buckets.value.map(count)))
-const first = computed(() => Date.parse(buckets.value[0]?.start ?? ''))
-const last = computed(() => Date.parse(buckets.value.at(-1)?.start ?? ''))
+// 固定粒度按完整查询区间留出两端空白。结束时刻不在区间内，恰好整点时不能多画一格。
+const first = computed(() => props.applied.bucket
+    ? Math.floor(Date.parse(props.applied.from) / width.value) * width.value
+    : Date.parse(present.value[0]?.start ?? ''))
+const last = computed(() => props.applied.bucket
+    ? Math.floor((Date.parse(props.applied.to) - 1) / width.value) * width.value
+    : Date.parse(present.value.at(-1)?.start ?? ''))
 const periods = computed(() => 1 + Math.round((last.value - first.value) / width.value))
 const groups = computed<Group[]>(() => {
     const data = props.result
@@ -35,9 +48,9 @@ const groups = computed<Group[]>(() => {
     }
 })
 
-// 不能用其他观察点的请求或其他通道的副本填补趋势。
+// 事务只用主观察点请求。告警按值班员所选的单一指标展示。
 function count(bucket: Bucket) {
-    return transaction ? bucket.requests : bucket.findings
+    return transaction ? bucket.requests : bucket[metric.value]
 }
 
 // 时段沿时间轴等间距定位。没有资料的时段留空，避免画出不存在的连续采样。
@@ -47,7 +60,7 @@ function position(bucket: Bucket) {
 
 // 点击、键盘聚焦或悬停使用同一说明，给出具体日期以便跨日核对。
 function describe(bucket: Bucket) {
-    const text = transaction ? `请求 ${bucket.requests} · 5xx 响应 ${bucket.errors}` : `独立告警 ${bucket.findings}`
+    const text = transaction ? `请求 ${bucket.requests} · 5xx 响应 ${bucket.errors}` : `${metrics[metric.value]} ${count(bucket)}`
     return localTime(bucket.start) + ' · ' + text
 }
 
@@ -77,10 +90,13 @@ function canFilter(name: string) {
     <div class="analysis-charts">
         <section class="panel padded">
             <header class="split-title">
-                <h2>{{ transaction ? '请求趋势' : '独立告警趋势' }}</h2>
-                <div class="legend caption" v-if="buckets.length">
-                    <span>{{ transaction ? '请求' : '告警' }}</span><span v-if="transaction">其中 5xx</span>
-                    <small>每段 {{ result.bucket_seconds }} 秒</small>
+                <h2>{{ transaction ? '请求趋势' : '告警趋势' }}</h2>
+                <div class="legend caption" v-if="!transaction || buckets.length">
+                    <template v-if="transaction"><span>请求</span><span>其中 5xx</span></template>
+                    <select v-else v-model="metric" aria-label="告警趋势指标" @change="highlight = undefined">
+                        <option v-for="(label, key) in metrics" :key="key" :value="key">{{ label }}</option>
+                    </select>
+                    <small>{{ applied.bucket === 'day' ? '每天' : applied.bucket === 'hour' ? '每小时' : applied.bucket === 'minute' ? '每分钟' : '每段 ' + result.bucket_seconds + ' 秒' }}</small>
                 </div>
             </header>
             <template v-if="buckets.length">
@@ -98,18 +114,21 @@ function canFilter(name: string) {
                     </div>
                 </div>
                 <div class="times caption">
-                    <time>{{ localTime(buckets[0].start) }}</time>
-                    <time v-if="buckets.length > 1">{{ localTime(buckets[buckets.length - 1].start) }}</time>
+                    <time>{{ localTime(new Date(first).toISOString()) }}</time>
+                    <time v-if="periods > 1">{{ localTime(new Date(last).toISOString()) }}</time>
                 </div>
                 <div class="caption hint">
-                    <span>{{ highlight ? describe(highlight) : '选择柱形查看该时段，空白时段没有可计资料。' }}</span>
+                    <span>{{ highlight ? describe(highlight) : '选择柱形查看该时段。空白处没有计入本项的记录。' }}</span>
                     <select aria-label="按时段查看" :disabled="locked" @change="selectTime">
                         <option value="">按时段查看</option>
                         <option v-for="b in buckets" :key="b.start" :value="b.start">{{ describe(b) }}</option>
                     </select>
                 </div>
             </template>
-            <p v-else class="empty">{{ transaction ? '没有可计量的主观察点请求' : '没有可计量的独立告警' }}</p>
+            <p v-else class="empty">{{ transaction ? '没有可计量的主观察点请求' : '当前范围没有可计的' + metrics[metric] }}</p>
+            <p v-if="!transaction && ['calls', 'incidents'].includes(metric)" class="caption">
+                每段单独去重。同一{{ metric === 'calls' ? '调用' : '事件' }}可能出现在多段，请以顶部汇总为准。
+            </p>
         </section>
         <section class="panel padded">
             <header class="split-title">

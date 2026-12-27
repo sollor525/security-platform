@@ -18,10 +18,12 @@ import (
 	"github.com/sollor525/security-platform/internal/control"
 )
 
-// Writer 仅负责校验后写入当前批次，不能自行宣布任何批次可读。
+// Writer 只负责写入和核对。独立片写完后还须重新检查整版，不能自行宣布任何批次可读。
 type Writer interface {
-	// Write 全批写完并按键核实后返回摘要。连接异常时按未知结果处理。
-	Write(context.Context, analysisdb.Scope, analytics.Snapshot) (analysisdb.Seal, error)
+	// WriteSegments 按写入顺序返回新片的实测摘要，连接异常时按未知结果处理。
+	WriteSegments(context.Context, analysisdb.Scope, []analysisdb.Piece) ([]analysisdb.Segment, error)
+	// CheckSegments 在发布前核对包括共用片在内的完整范围、总量和明细身份。
+	CheckSegments(context.Context, analysisdb.Scope, []analysisdb.Segment) error
 }
 
 // input 保存首次受理身份和字节。离开 PostgreSQL 事务后只在本次有上限的重建中使用。
@@ -44,14 +46,22 @@ type input struct {
 
 // publication 持有本次写入号及冻结输入。对外查询仅凭已提交的清单选择分析数据。
 type publication struct {
-	mappingLimited bool             // 关联依据过多时整版不使用显式映射，仍可查看来源内的事务。
-	visibility                      // 开始时生效的规则和授权集合。
-	batch          analysisdb.Scope // 企业、域及随机的本次写入编号。
-	position       int64            // 固定的输入上界，并发新件进入下一批。
-	asOf           time.Time        // 读取受限输入的数据库时刻。
-	until          time.Time        // 所有使用中的原件和来源中最早的截止。
-	input          []input          // 单域且受件数和总字节双重限制。
-	incomplete     bool             // 仍有获准类别缺少来源资料。
+	mappingLimited bool                 // 关联依据过多时整版不使用显式映射，仍可查看来源内的事务。
+	visibility                          // 开始时生效的规则和授权集合。
+	batch          analysisdb.Scope     // 企业、域及随机的本次写入编号。
+	position       int64                // 固定的输入上界，并发新件进入下一批。
+	asOf           time.Time            // 读取受限输入的数据库时刻。
+	until          time.Time            // 所有使用中的原件和来源中最早的截止。
+	input          []input              // 单域且受件数和总字节双重限制。
+	incomplete     bool                 // 仍有获准类别缺少来源资料。
+	prior          int64                // 可复用的上一版收件位置，零表示整域重建。
+	size           int                  // 读取冻结原件的累计字节数，限制本次内存。
+	records        []observation        // 需要重新计算的有效输入，处理后释放。
+	segments       []analysisdb.Segment // 前部为共用片，核验新片后追加实测摘要。
+	summaries      []segmentSummary     // 按片顺序记录覆盖、容量和最早到期时间。
+	replaced       []string             // 必须退出当前索引的旧片，旧分页仍可读取原清单。
+	keys           map[string]string    // 仅重算部分的依赖摘要到新片号，随清单一起提交。
+	rebuilt        int                  // 实际参与本次计算的有效原件数。
 }
 
 // claim 在同一短事务中固定处理权、版本和受限原件。事务结束后再计算关联，写分析库时不占用管理库连接。
@@ -96,7 +106,7 @@ func claim(ctx context.Context, pool *pgxpool.Pool, enterprise, domain string, r
 			return nil
 		}
 
-		// 单域待清理批次过多时拒绝继续复制整套资料。保留旧清单和待办，等待维护身份清理。
+		// 单域待清理版本过多时暂停发布。保留旧清单和待办，等待维护身份清理。
 		var full bool
 		if err := tx.QueryRow(ctx, `SELECT count(*) >= $4 FROM security_platform.analysis_batches
             WHERE enterprise_id=$1 AND domain_id=$2 AND coalesce(cleanup_owner,writer_id)=$3`, enterprise, domain, p.Writer, maxBatches).Scan(&full); err != nil {
@@ -107,20 +117,18 @@ func claim(ctx context.Context, pool *pgxpool.Pool, enterprise, domain string, r
 		}
 
 		// 每次接管另用一个写入号。未发布的残留批次只供维护程序回收，不混入后续读者。
-		var key [16]byte
-		rand.Read(key[:])
-		p.batch = analysisdb.Scope{Enterprise: enterprise, Domain: domain, Batch: hex.EncodeToString(key[:])}
+		p.batch = analysisdb.Scope{Enterprise: enterprise, Domain: domain, Batch: randomID()}
 		p.until = p.asOf.Add(time.Duration(p.RetentionSeconds) * time.Second)
 		if p.Until != nil && p.Until.Before(p.until) {
 			p.until = *p.Until
 		}
-		if err := p.load(ctx, tx); err != nil {
+		if err := p.plan(ctx, tx, rebuild); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO security_platform.analysis_batches
-            (batch_id,enterprise_id,domain_id,revision,position,writer_id,scope_hash,as_of,valid_until,phase)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'building')`,
-			p.batch.Batch, enterprise, domain, p.Rule.Revision, p.position, p.Writer, p.Hash, p.asOf, p.until)
+            (batch_id,enterprise_id,domain_id,revision,position,writer_id,scope_hash,as_of,valid_until,phase,segments)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'building',$10)`,
+			p.batch.Batch, enterprise, domain, p.Rule.Revision, p.position, p.Writer, p.Hash, p.asOf, p.until, append(segmentIDs(p.segments), p.batch.Batch))
 		if err != nil {
 			return err
 		}
@@ -134,26 +142,53 @@ func claim(ctx context.Context, pool *pgxpool.Pool, enterprise, domain string, r
 	return &p, nil
 }
 
-// load 在域锁下读取当时生效的完整集合。内存只保留一次构建需要的受限字节，过期原件不会被后续重算复活。
-func (p *publication) load(ctx context.Context, tx pgx.Tx) error {
-	rows, err := tx.Query(ctx, `SELECT e.original,e.digest,e.instance_id,e.source_epoch,e.sensor,e.event_id,
+// fetch 固定本次新增原件或指定旧片的存量。两个集合按首次受理位置互斥，重投只改变旧件的重试数。
+func (p *publication) fetch(ctx context.Context, tx pgx.Tx, old bool) error {
+	const query = `SELECT e.original,e.digest,e.instance_id,e.source_epoch,e.sensor,e.event_id,
         e.category,e.reference_scope,a.source_revision,e.received_at,e.online_until,e.retries,e.active_parts,e.object_key
         FROM security_platform.analysis_events e JOIN security_platform.analysis_agreements a
         USING(enterprise_id,domain_id,revision,instance_id,sensor)
-        WHERE e.enterprise_id=$1 AND e.domain_id=$2 AND e.online_until>$3 AND e.original IS NOT NULL AND e.active_parts>0 AND NOT e.withdrawn
-        ORDER BY e.first_position LIMIT $4`, p.EnterpriseID, p.Domain, p.asOf, MaxObservations+1)
+        WHERE e.enterprise_id=$1 AND e.domain_id=$2 AND e.online_until>$3
+        AND e.original IS NOT NULL AND e.active_parts>0 AND NOT e.withdrawn AND `
+	condition := "e.first_position>$5"
+	args := []any{p.EnterpriseID, p.Domain, p.asOf, MaxObservations + 1, p.prior}
+	if old {
+		if len(p.replaced) == 0 {
+			return nil
+		}
+		condition = "e.first_position<=$5"
+		// 全部旧片都失效时直接读取旧范围。局部修改先固定依赖，再以实际数组规划查询。
+		// 刚导入的新库可能还没有统计信息，直接连接两个大表会为每件旧资料重复查找整片。
+		if len(p.segments) > 0 {
+			rows, err := tx.Query(ctx, `SELECT dependency FROM security_platform.analysis_dependencies
+                WHERE enterprise_id=$1 AND domain_id=$2 AND segment_id=ANY($3::text[]) LIMIT $4`,
+				p.EnterpriseID, p.Domain, p.replaced, maxDependencyKeys+1)
+			if err != nil {
+				return err
+			}
+			keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				return err
+			}
+			if len(keys) > maxDependencyKeys {
+				return analysisdb.ErrMismatch
+			}
+			condition += " AND e.object_key=ANY($6::text[])"
+			args = append([]any{pgx.QueryExecModeExec}, append(args, keys)...)
+		}
+	}
+	rows, err := tx.Query(ctx, query+condition+" ORDER BY e.first_position LIMIT $4", args...)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	size := 0
 	for rows.Next() {
 		var r input
 		if err := rows.Scan(&r.original, &r.digest, &r.source, &r.epoch, &r.sensor, &r.event, &r.category, &r.scope, &r.revision, &r.at, &r.until, &r.retries, &r.parts, &r.key); err != nil {
 			return err
 		}
-		size += len(r.original)
-		if len(p.input) >= MaxObservations || size > MaxBytes {
+		p.size += len(r.original)
+		if len(p.input) >= MaxObservations || p.size > MaxBytes {
 			return analysisdb.ErrBudget
 		}
 		p.input = append(p.input, r)
@@ -161,13 +196,11 @@ func (p *publication) load(ctx context.Context, tx pgx.Tx) error {
 	return rows.Err()
 }
 
-// build 重新核对当前有效范围，再按当时原文还原来源事务。无效摘要或身份错位不能产生部分统计。
-func (p *publication) build(ctx context.Context) (analytics.Snapshot, error) {
-	observations := make([]analytics.Observation, 0, len(p.input))
-	seen := make(map[[3]string]bool)
+// decode 只接纳仍有权使用的原件。逐一核实摘要、身份和有效侧，原文不带入索引或分析库。
+func (p *publication) decode(ctx context.Context) error {
 	for _, r := range p.input {
 		if err := ctx.Err(); err != nil {
-			return analytics.Snapshot{}, err
+			return err
 		}
 		if !p.Active[r.source] || p.Revisions[r.source] != r.revision {
 			continue
@@ -176,38 +209,82 @@ func (p *publication) build(ctx context.Context) (analytics.Snapshot, error) {
 		e, err := Parse(r.original)
 		if err != nil || !bytes.Equal(r.digest, hash[:]) || e.InstanceID != r.source || e.Domain != p.Domain ||
 			e.Sensor != r.sensor || e.SourceEpoch != r.epoch || e.EventID != r.event || e.Category != r.category {
-			return analytics.Snapshot{}, access.ErrConflict
+			return access.ErrConflict
 		}
 		o := e.observation(r.at, r.retries)
 		if analytics.ObjectKey(o) != r.key {
-			return analytics.Snapshot{}, access.ErrConflict
+			return access.ErrConflict
 		}
 		keepParts(o, r.parts)
 		if !p.admitted(o, r.category, r.scope) {
 			continue
 		}
-		if r.until.Before(p.until) {
-			p.until = r.until
-		}
-		seen[[3]string{r.source, r.sensor, r.category}] = true
-		observations = append(observations, o)
-	}
-	for _, g := range p.Grants {
-		for _, cat := range g.Categories {
-			if !seen[[3]string{g.Source, g.Sensor, cat}] {
-				p.incomplete = true
-			}
-		}
+		p.records = append(p.records, observation{value: o, keys: analytics.Dependencies(p.Rule, o),
+			category: r.category, until: r.until.UTC(), size: len(r.original)})
 	}
 	p.input = nil
-	result, err := analytics.Build(p.Rule, observations)
-	p.mappingLimited = result.MappingLimited
-	p.incomplete = p.incomplete || p.mappingLimited
-	return result, err
+	return nil
+}
+
+// randomID 为本次尝试或新片生成独立编号。旧版编号只能用于引用，不能用于改写。
+func randomID() string {
+	var key [16]byte
+	rand.Read(key[:])
+	return hex.EncodeToString(key[:])
+}
+
+// write 只写新片，再核对整份清单。写入前将所有可能残留的片号记入管理库，便于失联后准确清理。
+func (p *publication) write(ctx context.Context, pool *pgxpool.Pool, w Writer) error {
+	if err := p.decode(ctx); err != nil {
+		return err
+	}
+	pieces, err := p.build(ctx)
+	if err != nil {
+		return err
+	}
+	if len(pieces) > 1 {
+		ids := segmentIDs(p.segments)
+		for _, piece := range pieces {
+			ids = append(ids, piece.Batch)
+		}
+		// 恢复交接会独占处理权进行清单核对，登记新片也须像首次领取一样参与互斥。
+		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			if err := control.Check(ctx, tx, "analysis.publish"); err != nil {
+				return err
+			}
+			tag, err := tx.Exec(ctx, `UPDATE security_platform.analysis_batches b SET segments=$2
+                FROM security_platform.analysis_domains d WHERE b.batch_id=$1 AND b.phase='building'
+                AND b.enterprise_id=d.enterprise_id AND b.domain_id=d.domain_id AND d.lease=b.batch_id
+                AND d.revision=b.revision AND b.writer_id=$3 AND d.lease_until>clock_timestamp()`, p.batch.Batch, ids, p.Writer)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() != 1 {
+				return access.ErrConflict
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	added, err := w.WriteSegments(ctx, p.batch, pieces)
+	if err != nil {
+		return err
+	}
+	if len(added) != len(pieces) {
+		return analysisdb.ErrMismatch
+	}
+	for i, segment := range added {
+		if segment.Batch != pieces[i].Batch {
+			return analysisdb.ErrMismatch
+		}
+	}
+	p.segments = append(p.segments, added...)
+	return w.CheckSegments(ctx, p.batch, p.segments)
 }
 
 // commit 核实处理权、许可、截止及写入结果。在同一事务中发布摘要和位置，旧版仅保留仍有效的读窗口。
-func (p *publication) commit(ctx context.Context, pool *pgxpool.Pool, seal analysisdb.Seal) error {
+func (p *publication) commit(ctx context.Context, pool *pgxpool.Pool) error {
 	return access.WithOperator(ctx, pool, p.EnterpriseID, "analysis.publish", p.Domain+":"+p.batch.Batch, func(tx pgx.Tx) error {
 		// 先锁域再取授权，与接收端保持相同顺序。旧处理者的迟到写入只能成为未发布批次。
 		var previous string
@@ -220,13 +297,26 @@ func (p *publication) commit(ctx context.Context, pool *pgxpool.Pool, seal analy
 		if err != nil {
 			return err
 		}
+		// 可能耗时的依赖写入和配额核对先在本事务内完成。最后交换读版本前重新核权，过期则全部回滚。
+		if err := p.index(ctx, tx); err != nil {
+			return err
+		}
+		if err := Published(ctx, tx, p.EnterpriseID, p.Domain, p.position); err != nil {
+			return err
+		}
+		if previous != "" {
+			if _, err := tx.Exec(ctx, `UPDATE security_platform.analysis_batches SET
+                valid_until=least(valid_until,clock_timestamp()+interval '15 minutes') WHERE batch_id=$1`, previous); err != nil {
+				return err
+			}
+		}
 		if err := p.unchanged(ctx, tx); err != nil {
 			return err
 		}
 		tag, err := tx.Exec(ctx, `UPDATE security_platform.analysis_batches SET phase='published',
-            published_at=clock_timestamp(),valid_until=$2,seal=$3,incomplete=$4,mapping_limited=$5
-            WHERE batch_id=$1 AND phase='building' AND $2::timestamptz>clock_timestamp()`,
-			p.batch.Batch, p.until, seal, p.incomplete, p.mappingLimited)
+            published_at=clock_timestamp(),valid_until=$2,seal=$3,incomplete=$4,mapping_limited=$5,input_summary=$6,rebuilt_count=$7
+            WHERE batch_id=$1 AND phase='building' AND $2::timestamptz>clock_timestamp() AND segments=$8`,
+			p.batch.Batch, p.until, p.segments, p.incomplete, p.mappingLimited, p.summaries, p.rebuilt, segmentIDs(p.segments))
 		if err != nil {
 			return err
 		}
@@ -243,20 +333,17 @@ func (p *publication) commit(ctx context.Context, pool *pgxpool.Pool, seal analy
 		if tag.RowsAffected() != 1 {
 			return access.ErrConflict
 		}
-		if err := Published(ctx, tx, p.EnterpriseID, p.Domain, p.position); err != nil {
-			return err
-		}
-		if previous != "" {
-			_, err = tx.Exec(ctx, `UPDATE security_platform.analysis_batches SET
-                valid_until=least(valid_until,clock_timestamp()+interval '15 minutes') WHERE batch_id=$1`, previous)
-		}
-		return err
+		return nil
 	})
 }
 
 // Publish 只处理一域的一版。失败时不改变旧清单，失去处理权后不再提交或覆盖接替者的状态。
 func Publish(ctx context.Context, pool *pgxpool.Pool, w Writer, enterprise, domain string, rebuild bool) (bool, error) {
 	changed, err := publishOnce(ctx, pool, w, enterprise, domain, rebuild)
+	// 复用的旧片占用了本次所需的映射空间时，重新固定一次完整输入。终止旧尝试后才可再次领取。
+	if err == errReloadMappings {
+		return publishOnce(ctx, pool, w, enterprise, domain, true)
+	}
 	if !errors.Is(err, ErrExpired) {
 		return changed, err
 	}
@@ -271,15 +358,10 @@ func publishOnce(ctx context.Context, pool *pgxpool.Pool, w Writer, enterprise, 
 	if err != nil || p == nil {
 		return false, err
 	}
-	snapshot, err := p.build(ctx)
-	var seal analysisdb.Seal
-	var attempted bool
-	if err == nil {
-		seal, err = w.Write(ctx, p.batch, snapshot)
-		if err == nil {
-			attempted = true
-			err = p.commit(ctx, pool, seal)
-		}
+	err = p.write(ctx, pool, w)
+	attempted := err == nil
+	if attempted {
+		err = p.commit(ctx, pool)
 	}
 	if err == nil {
 		return true, nil
@@ -297,7 +379,7 @@ func publishOnce(ctx context.Context, pool *pgxpool.Pool, w Writer, enterprise, 
 			}
 			if err := tx.QueryRow(release, `SELECT EXISTS(SELECT 1 FROM security_platform.analysis_batches
                 WHERE batch_id=$1 AND phase='published' AND seal=$2::jsonb AND position=$3 AND writer_id=$4)`,
-				p.batch.Batch, seal, p.position, p.Writer).Scan(&confirmed); err != nil {
+				p.batch.Batch, p.segments, p.position, p.Writer).Scan(&confirmed); err != nil {
 				return err
 			}
 			if confirmed {
@@ -313,6 +395,9 @@ func publishOnce(ctx context.Context, pool *pgxpool.Pool, w Writer, enterprise, 
 	})
 	if confirmed && failure == nil {
 		return true, nil
+	}
+	if failure == nil && err == errReloadMappings {
+		return false, errReloadMappings
 	}
 	return false, errors.Join(fmt.Errorf("分析批次未能确认发布：%w", err), failure)
 }

@@ -19,6 +19,8 @@ import (
 	"github.com/sollor525/security-platform/internal/access"
 )
 
+const syncRoute = "PUT /integration/v2/sync-status" // 只读观察点同步进度入口，不接收业务明细。
+
 // fault 是外部可见的错误。只含固定代码和当前请求的随机号，不能记录认证材料或事件正文。
 type fault struct {
 	Code      string `json:"code"`       // 机器可判别的固定错误代码。
@@ -26,7 +28,7 @@ type fault struct {
 	Retryable bool   `json:"retryable"`  // 仅容量限制或暂时不可用时允许重试。
 }
 
-// failure 将受限错误翻译为固定的协议结果。未知的数据库或提交错误一律视为接收结果待核实。
+// failure 将受限错误翻译为固定的协议结果。旧同步序号和旧声明均须核对修订，提交错误视为结果待核实。
 func failure(err error, action string) (int, string) {
 	switch {
 	case errors.Is(err, errMedia):
@@ -44,7 +46,7 @@ func failure(err error, action string) (int, string) {
 	case errors.Is(err, errMissing):
 		return 404, "receipt_unavailable"
 	case errors.Is(err, access.ErrConflict):
-		if action == "connector.negotiate" || action == "analysis.negotiate" {
+		if errors.Is(err, errAnalysisRevision) || action == "connector.negotiate" || action == "analysis.negotiate" || action == "analysis.sync" {
 			return 409, "revision_conflict"
 		}
 		return 409, "event_conflict"
@@ -83,7 +85,7 @@ func Fingerprint(r *http.Request) (string, error) {
 	return "", access.ErrUnauthenticated
 }
 
-// readBody 在占用数据库连接前按原始字节读取请求，限制总大小。禁止压缩、其他编码和 URL 参数。
+// readBody 在占用数据库连接前限制请求字节数，同步状态最多 4 KiB。禁止压缩、其他编码和 URL 参数。
 func readBody(r *http.Request) ([]byte, error) {
 	if r.URL.RawQuery != "" {
 		return nil, access.ErrInvalid
@@ -103,32 +105,37 @@ func readBody(r *http.Request) ([]byte, error) {
 			return nil, errMedia
 		}
 	}
-	if r.ContentLength > maxBody {
+	limit := int64(maxBody)
+	if r.Pattern == syncRoute {
+		limit = 4096
+	}
+	if r.ContentLength > limit {
 		return nil, errLarge
 	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+	raw, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	if err != nil {
 		return nil, errFormat
 	}
-	if len(raw) > maxBody {
+	if int64(len(raw)) > limit {
 		return nil, errLarge
 	}
 	return raw, nil
 }
 
-// Handler 只注册产品入口。调用方负责独立的双向 TLS 监听和网络超时，管理会话不能用于此入口。
+// Handler 只注册产品入口，同步进度也须经独立的双向 TLS 监听和网络超时，管理会话不能用于此入口。
 func Handler(pool *pgxpool.Pool) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("PUT /integration/v1/capabilities", endpoint(pool, "connector.negotiate"))
 	mux.Handle("POST /integration/v1/events", endpoint(pool, "connector.accept"))
 	mux.Handle("GET /integration/v1/receipts/{receipt}", endpoint(pool, "connector.receipt"))
 	mux.Handle("PUT /integration/v2/capabilities", endpoint(pool, "analysis.negotiate"))
+	mux.Handle(syncRoute, endpoint(pool, "analysis.sync"))
 	mux.Handle("POST /integration/v2/events", endpoint(pool, "analysis.accept"))
 	mux.Handle("GET /integration/v2/receipts/{receipt}", endpoint(pool, "analysis.receipt"))
 	return mux
 }
 
-// endpoint 在本次授权事务内执行受限操作。即使已生成回执，也必须等授权复核、审计和提交全部完成再发送。
+// endpoint 在本次授权事务内执行受限操作。回执和同步状态都必须等授权复核、审计和提交完成再发送。
 func endpoint(pool *pgxpool.Pool, action string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		status := http.StatusOK
@@ -159,9 +166,10 @@ func endpoint(pool *pgxpool.Pool, action string) http.HandlerFunc {
 					if first {
 						status = http.StatusCreated
 					}
-				case "analysis.accept", "analysis.negotiate", "analysis.receipt":
+				case "analysis.accept", "analysis.negotiate", "analysis.receipt", "analysis.sync":
 					var first bool
-					reply, first, problem = analysisRequest(ctx, tx, s, action, r.PathValue("receipt"), raw)
+					reply, first, problem = analysisRequest(ctx, tx, s, action, r.PathValue("receipt"), raw,
+						r.Header.Values("X-SP-Policy-Revision"))
 					if first {
 						status = http.StatusCreated
 					}

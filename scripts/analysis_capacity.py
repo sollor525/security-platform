@@ -8,7 +8,7 @@ import os
 import time
 
 from acceptance import Client, require, run
-from analysis_check import WINDOW, fixture, postgres, read, submit
+from analysis_check import WINDOW, events, postgres, read, submit
 from analysis_instance import execute
 from capacity import ANALYSIS_FORMAT, distribution, write_measurement
 
@@ -18,26 +18,6 @@ def samples(values):
     result = distribution(values)
     result["p99_ms"] = round(sorted(values)[math.ceil(len(values) * .99) - 1], 3)
     return result
-
-
-def events(label, calls):
-    """一笔合成调用由两个观察点各送一笔事务和一条告警。独立对象、连接和尝试号避免不同组相互成案。"""
-    source = fixture("events")["events"]
-    templates = {item["event_id"]: item for item in source}
-    batch = []
-    for i in range(calls):
-        prefix = f"{label}-{i}-"
-        for key in ("T2", "B9", "A1", "A2"):
-            item = dict(templates[key], event_id=prefix + key, source_ref=prefix + key)
-            if "transaction" in item:
-                item["transaction"] = dict(item["transaction"], business_id=label, native_id=prefix + key,
-                                           attempt_id=prefix + "call", connection_id=prefix + key)
-            else:
-                alert = item["alert"]
-                item["alert"] = dict(alert, business_id=label, native_id=prefix + key, object_id=prefix + "orders",
-                                     transaction_id=prefix + alert["transaction_id"])
-            batch.append(item)
-    return batch
 
 
 def phase(label, calls, parallel, clients, users, worker, writer):
@@ -102,6 +82,16 @@ def phase(label, calls, parallel, clients, users, worker, writer):
         page = read(users[0], version=latest["version"], export=kind, **filters)["result"]
         exports[kind] = round((time.perf_counter() - start) * 1000, 3)
         require(len(page[kind]) == 20 and not page[other], "下载时混入其他类别的明细")
+        # 不计入单页耗时。以相同冻结版本按原顺序逐页比对，不能只校验下载的行数。
+        all_rows = read(users[0], version=latest["version"], export=kind, export_scope="all",
+                        business=label, **WINDOW)["result"]
+        key = "tx_page" if kind == "transactions" else "alert_page"
+        pages = []
+        for index in range(1, math.ceil(2 * calls / 100) + 1):
+            pages.extend(read(users[0], version=latest["version"], business=label, limit=100,
+                              **WINDOW, **{key: index})["result"][kind])
+        require(len(pages) == 2 * calls and pages == all_rows[kind] and not all_rows[other],
+                "整份导出的范围、顺序或内容与逐页核对不一致")
     start = time.perf_counter()
     run(writer, *worker, "-rebuild")
     rebuild_ms = (time.perf_counter() - start) * 1000
