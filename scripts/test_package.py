@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import tarfile
 import tempfile
 import unittest
@@ -12,6 +13,24 @@ from unittest.mock import patch
 
 import package
 import trial
+
+
+class GuideTest(unittest.TestCase):
+    """用真实手册和固定交付清单核对离线阅读范围，不依赖已生成的压缩包。"""
+
+    def test_links_in_archive(self):
+        """包内文档的相对链接必须在包内可打开。仅在源码中提供的示例应直接说明源码路径。"""
+        for name in sorted(package.INPUTS):
+            if not name.endswith(".md"):
+                continue
+            guide = package.ROOT / name
+            for href in re.findall(r"\]\(([^)]+)\)", guide.read_text()):
+                path = href.partition("#")[0]
+                if not path or "://" in path:
+                    continue
+                with self.subTest(guide=name, link=href):
+                    target = (guide.parent / path).resolve().relative_to(package.ROOT)
+                    self.assertIn(str(target), package.CONTENTS)
 
 
 class PackageTest(unittest.TestCase):
@@ -41,9 +60,11 @@ class PackageTest(unittest.TestCase):
         (root / "LICENSE").write_text("Go")
         (root / "go.sum").write_text("".join(f"{name} v1.2.3 h1:test\n" for name in sorted(package.GO)))
         for name in package.GO:
-            folder = root / (name + "@v1.2.3")
+            folder = root / (name.replace("Azure", "!azure") + "@v1.2.3")
             folder.mkdir(parents=True)
             (folder / "LICENSE").write_text(name)
+            if name == "github.com/coreos/go-oidc/v3":
+                (folder / "NOTICE").write_text("CoreOS")
         lock = {"": {"dependencies": {"vue": "1.0.0", "@lucide/vue": "1.0.0"}}}
         for name in package.FRONTEND:
             folder = root / "web/node_modules" / name
@@ -82,6 +103,9 @@ class PackageTest(unittest.TestCase):
         with tarfile.open(self.output) as archive:
             self.assertEqual(set(archive.getnames()), package.CONTENTS)
             self.assertEqual(archive.extractfile("licenses/@lucide/vue/LICENSE").read(), b"@lucide/vue")
+            self.assertEqual(archive.extractfile("licenses/github.com/coreos/go-oidc/v3/NOTICE").read(), b"CoreOS")
+            self.assertEqual(archive.extractfile("licenses/github.com/Azure/go-ntlmssp/LICENSE").read(),
+                             b"github.com/Azure/go-ntlmssp")
             self.assertIn(b"  build/platform\n", archive.extractfile("SHA256SUMS").read())
 
     def test_preserve_existing(self):
@@ -106,32 +130,43 @@ class PackageTest(unittest.TestCase):
         run.assert_not_called()
 
     def test_trial_stream(self):
-        """用真实 tar 和 sha256sum 校验标准输入解包。四个程序使用替身，不接触数据库。"""
+        """用真实 tar 和 sha256sum 校验解包与试用范围，确保外部产品程序不会随环境进入试用。"""
         run = trial.subprocess.run
         scripts = self.root / "scripts"
         scripts.mkdir()
-        for name in ("smoke.py", "acceptance.py", "contract.py"):
+        analysis_scripts = {"analysis_check.py", "analysis_instance.py", "analysis_sync_check.py", "analysis_listeners.py"}
+        external = {"SP_TEST_NSM_BIN", "SP_TEST_NDR_BIN", "SP_TEST_NTA_BIN"}
+        for name in {"smoke.py", "acceptance.py", "contract.py"} | analysis_scripts:
             (scripts / name).write_text(name)
 
         def check_command(command, **kwargs):
             """仅执行解包与摘要核对。到达业务检查时核对参数及脚本范围，不执行模拟程序。"""
             if command[0] in ("tar", "sha256sum"):
                 return run(command, **kwargs)
-            self.assertEqual(command, [trial.sys.executable, "-B", "scripts/smoke.py", option])
+            args = [trial.sys.executable, "-B", "scripts/smoke.py", option]
+            self.assertEqual(command, args + (["--analysis"] if analysis else []))
+            self.assertFalse(external.intersection(kwargs["env"]))
             actual = kwargs["cwd"] / "scripts"
             expected = {"acceptance.py", "smoke.py"}
             if option == "--contract":
                 expected.add("contract.py")
+            if analysis:
+                expected.update(analysis_scripts)
+                self.assertEqual(kwargs["env"]["SP_TEST_CLICKHOUSE_BIN"], str(self.output))
             self.assertEqual({path.name for path in actual.iterdir()}, expected)
 
         with contextlib.redirect_stdout(io.StringIO()):
             package.deliver(package.DEFAULT, False)
-            for option in ("--business", "--contract"):
+            # 外部产品路径故意无效，ClickHouse 只检查路径传递，不执行替身。
+            env = {key: "not-a-real-program" for key in external}
+            env["SP_TEST_CLICKHOUSE_BIN"] = str(self.output)
+            for option, analysis in (("--business", False), ("--contract", False), ("--contract", True)):
                 samples = [b'{"checked":20,"offline":true}', b'{"read_only":true,"simulated_requests":0}',
                            b'{"events":[{},{},{}]}']
-                with self.subTest(option=option), patch.object(trial.subprocess, "run", side_effect=check_command) as calls, \
+                with self.subTest(option=option, analysis=analysis), patch.dict(os.environ, env), \
+                        patch.object(trial.subprocess, "run", side_effect=check_command) as calls, \
                         patch.object(trial.subprocess, "check_output", side_effect=samples):
-                    trial.check_trial(self.output, option == "--contract")
+                    trial.check_trial(self.output, option == "--contract", analysis)
                     self.assertEqual(calls.call_count, 3)
                     self.assertFalse(calls.call_args.kwargs["cwd"].exists())
 

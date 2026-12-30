@@ -338,6 +338,75 @@
                 ]
             }
         },
+        "/api/v1/analysis/listeners": {
+            "get": {
+                "operationId": "reviewListeners",
+                "summary": "从冻结告警核对两个时点的 NSM 监听线索，须有分析、证据与台账读取权限。不能据此确认同一次请求。",
+                "security": [{"Session":[]}],
+                "responses": {
+                    "200": {
+                        "description": "仅返回明确关系绑定并经当前来源许可复核的 NSM 监听别名",
+                        "content": {
+                            "application/json": {
+                                "schema": {"$ref":"#/components/schemas/ListenerReview"},
+                                "example": {
+                                    "checked_at": "2026-12-20T08:06:00Z",
+                                    "valid_until": "2026-12-20T08:19:00Z",
+                                    "at_alert": {"status":"unmatched","items":[]},
+                                    "reviewed": {
+                                        "status": "available",
+                                        "items": [
+                                            {
+                                                "object_ref": "asset-demo",
+                                                "instance_id": "host-nsm",
+                                                "native_id": "listener-demo",
+                                                "parent_id": "host-demo",
+                                                "revision": "1",
+                                                "source_ref": "row-demo",
+                                                "observed_at": "2026-12-20T07:59:00.000000001Z",
+                                                "published_at": "2026-12-20T07:59:02Z",
+                                                "relation_id": "order-listener",
+                                                "relation_source": "ledger-east",
+                                                "relation_revision": "1",
+                                                "relation_confidence": "confirmed",
+                                                "relation_observed_at": "2026-12-20T07:59:00Z",
+                                                "relation_published_at": "2026-12-20T08:05:00Z",
+                                                "relation_evidence": "review-01",
+                                                "relation_until": "2026-12-20T09:00:00Z"
+                                            }
+                                        ]
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "400": {"description":"参数错误","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ManagementError"}}}},
+                    "401": {"description":"请重新登录","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ManagementError"}}}},
+                    "403": {"description":"当前范围不允许访问","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ManagementError"}}}},
+                    "410": {"description":"读版本失效","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ManagementError"}}}},
+                    "413": {"description":"查询超限","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ManagementError"}}}},
+                    "429": {"description":"并发超过本进程限额","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ManagementError"}}}},
+                    "503": {"description":"暂不可用","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ManagementError"}}}}
+                },
+                "parameters": [
+                    {"name":"domain","in":"query","required":true,"schema":{"$ref":"#/components/schemas/Alias"},"description":"拥有权限的单一观察域。"},
+                    {
+                        "name": "version",
+                        "in": "query",
+                        "schema": {"type":"string","format":"uuid"},
+                        "description": "账号和授权修订绑定的读版本。",
+                        "required": true
+                    },
+                    {
+                        "name": "alert_id",
+                        "in": "query",
+                        "schema": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+                        "required": true,
+                        "description": "当前分析版本内的告警行编号。"
+                    }
+                ]
+            }
+        },
         "/integration/v2/sync-status": {
             "put": {
                 "operationId": "reportAnalysisSync",
@@ -830,12 +899,13 @@
             "TransactionStats": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["observations","transactions","retries","calls","unmatched","candidates","requests","missing","conflicts","responses","errors","error_ratio","rate","durations","p50_ms","p95_ms","request_bytes","response_bytes","request_samples","response_samples"],
+                "required": ["observations","transactions","retries","calls","confirmed_calls","unmatched","candidates","requests","missing","conflicts","responses","errors","error_ratio","rate","durations","p50_ms","p95_ms","request_bytes","response_bytes","request_samples","response_samples"],
                 "properties": {
                     "observations": {"type":"integer","description":"有效来源观察数，同件重投除外。"},
                     "transactions": {"type":"integer","description":"来源事务行数，供事务分页。"},
                     "retries": {"type":"integer","description":"原件重投次数，不是业务重试。"},
                     "calls": {"type":"integer","description":"主观察点有效请求或已确认跨点关系中的不同调用数。"},
+                    "confirmed_calls": {"type":"integer","minimum":0,"description":"其中有多点确认证据的不同调用数。确认关系使用已发布版本，即使筛选只保留一个观察点也计入。"},
                     "unmatched": {"type":"integer","description":"缺少可信调用号或无法归入主观察点的来源事务数。"},
                     "candidates": {"type":"integer","description":"关联待核实的来源事务数，可与未归属重叠。"},
                     "requests": {"type":"integer","description":"主观察点有可信请求时间的请求数。"},
@@ -952,6 +1022,53 @@
                     "inputs": {"type":"array","items":{"$ref":"#/components/schemas/InputStatus"},"description":"当前授权的接收进度，独立于历史筛选，下载不含该项。"}
                 }
             },
+            "ListenerReview": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["checked_at","valid_until","at_alert","reviewed"],
+                "properties": {
+                    "checked_at": {"type":"string","format":"date-time","description":"事后核对的台账发布截止时刻。"},
+                    "valid_until": {"type":"string","format":"date-time","description":"分析读版本与相关来源许可的最早截止。"},
+                    "at_alert": {"$ref":"#/components/schemas/ListenerSet","description":"告警发生时已经发布的资料。"},
+                    "reviewed": {"$ref":"#/components/schemas/ListenerSet","description":"在同一发生时刻补入后来发布的资料。"}
+                }
+            },
+            "ListenerSet": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["status","items"],
+                "properties": {
+                    "status": {"type":"string","enum":["available","unmatched","incomplete"],"description":"可见线索、无匹配关系或资料不足。空列表不能证明没有监听。"},
+                    "items": {"type":"array","maxItems":32,"items":{"$ref":"#/components/schemas/ListenerClue"}}
+                },
+                "allOf": [
+                    {"if":{"properties":{"status":{"const":"available"}}},"then":{"properties":{"items":{"minItems":1}}}},
+                    {"if":{"properties":{"status":{"const":"unmatched"}}},"then":{"properties":{"items":{"maxItems":0}}}}
+                ]
+            },
+            "ListenerClue": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["object_ref","instance_id","native_id","parent_id","revision","source_ref","observed_at","published_at","relation_id","relation_source","relation_revision","relation_confidence","relation_observed_at","relation_published_at","relation_evidence","relation_until"],
+                "properties": {
+                    "object_ref": {"$ref":"#/components/schemas/Alias","description":"台账监听编号。"},
+                    "instance_id": {"$ref":"#/components/schemas/Alias","description":"NSM 实例。"},
+                    "native_id": {"$ref":"#/components/schemas/Alias","description":"监听别名。"},
+                    "parent_id": {"$ref":"#/components/schemas/Alias","description":"主机别名。"},
+                    "revision": {"$ref":"#/components/schemas/Alias","description":"监听在来源内的修订。"},
+                    "source_ref": {"$ref":"#/components/schemas/Alias","description":"需回来源另行授权的证据引用。"},
+                    "observed_at": {"type":"string","format":"date-time","description":"来源观察时刻。"},
+                    "published_at": {"type":"string","format":"date-time","description":"监听记录在台账发布的时刻。"},
+                    "relation_id": {"$ref":"#/components/schemas/Alias","description":"服务到监听的有向通信关系。"},
+                    "relation_source": {"$ref":"#/components/schemas/Alias","description":"关系的台账来源。"},
+                    "relation_revision": {"type":"string","pattern":"^[1-9][0-9]{0,18}$","description":"本次采用的台账关系修订，十进制正整数文本。"},
+                    "relation_confidence": {"type":"string","enum":["confirmed","manual"],"description":"已确认或人工核实的台账关系。"},
+                    "relation_observed_at": {"type":"string","format":"date-time","description":"台账记录的关系观察时刻。"},
+                    "relation_published_at": {"type":"string","format":"date-time","description":"这条关系修订在台账发布的时刻。"},
+                    "relation_evidence": {"$ref":"#/components/schemas/Alias","description":"关系证据编号。"},
+                    "relation_until": {"type":"string","format":"date-time","description":"关系不再适用的时刻。"}
+                }
+            },
             "Disposition": {
                 "type": "object",
                 "additionalProperties": false,
@@ -1037,11 +1154,12 @@
             "InputStatus": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["source","sensor","category","product_version","agreed","last_received_at","online","pending"],
+                "required": ["source","sensor","category","product","product_version","agreed","last_received_at","online","pending"],
                 "properties": {
                     "source": {"type":"string"},
                     "sensor": {"type":"string"},
                     "category": {"type":"string","enum":["transaction.observed","alert.observed","mapping.observed"]},
+                    "product": {"$ref":"#/components/schemas/Alias","description":"观察点当前许可登记的产品种类。"},
                     "product_version": {"type":"string"},
                     "agreed": {"type":"boolean"},
                     "last_received_at": {"type":["string","null"],"format":"date-time"},
@@ -1056,7 +1174,7 @@
                 "required": ["schema_version","product","instance_id","domain","sensor","product_version","policy_revision","categories","mode","sequence","pages","stored","known","pending","done","gaps"],
                 "properties": {
                     "schema_version": {"const":"2.0","description":"目前分析接口只接受 2.0。"},
-                    "product": {"type":"string","enum":["ndr-ng","nta"]},
+                    "product": {"type":"string","enum":["ndr-ng","nta","nsm"]},
                     "instance_id": {"$ref":"#/components/schemas/Alias","description":"认证的实例号。"},
                     "domain": {"$ref":"#/components/schemas/Alias","description":"该份资料的观察域。"},
                     "sensor": {"$ref":"#/components/schemas/Alias","description":"该实例内已授权的观察点。"},
@@ -1082,12 +1200,63 @@
                         "maxItems": 32,
                         "items": {
                             "type": "string",
-                            "enum": ["page_limit","sync_paused","nta_retained_history_only","nta_clues_only","nta_rule_not_approved","nta_time_unknown","ndr_transaction_coverage_unknown","ndr_indirect_observation","ndr_transport_not_approved","ndr_transaction_conflict","ndr_snapshot_expired","ndr_snapshot_changed","ndr_snapshot_reopened","ndr_alert_unknown","ndr_alert_retention_limited","ndr_non_http_signature","ndr_response_status_unsupported"]
+                            "enum": ["page_limit","sync_paused","nsm_rule_only","nsm_detection_excluded","nsm_binding_unavailable","nsm_approved_page_only","nsm_time_unknown","nsm_target_unknown","nta_retained_history_only","nta_clues_only","nta_rule_not_approved","nta_time_unknown","ndr_transaction_coverage_unknown","ndr_indirect_observation","ndr_transport_not_approved","ndr_transaction_conflict","ndr_snapshot_expired","ndr_snapshot_changed","ndr_snapshot_reopened","ndr_alert_unknown","ndr_alert_retention_limited","ndr_non_http_signature","ndr_target_unverified","ndr_response_status_unsupported"]
                         },
                         "description": "固定的产品覆盖限制和本轮暂停原因。未完整确认的扫描缺口可跨轮次保留至末页获确认，计数仅代表本轮。"
                     }
                 },
-                "description": "当前协商的只读范围，每个观察点上报一轮进度。NTA 仅允许告警。中断需给 sync_paused，达到页数上限需给 page_limit。"
+                "allOf": [
+                    {
+                        "if": {"properties":{"product":{"enum":["nsm","nta"]}}},
+                        "then": {"properties":{"categories":{"const":["alert.observed"]}}}
+                    },
+                    {
+                        "if": {"properties":{"product":{"const":"nsm"}}},
+                        "then": {
+                            "if": {"properties":{"gaps":{"contains":{"const":"nsm_rule_only"}}}},
+                            "then": {
+                                "properties": {
+                                    "pages": {"maximum":1},
+                                    "stored": {"maximum":1},
+                                    "known": {"const":0},
+                                    "pending": {"const":0},
+                                    "gaps": {"items":{"enum":["nsm_rule_only","nsm_detection_excluded","nsm_binding_unavailable","sync_paused"]}}
+                                },
+                                "if": {"properties":{"gaps":{"contains":{"const":"sync_paused"}}}},
+                                "then": {"properties":{"pages":{"const":0},"stored":{"const":0},"done":{"const":false},"gaps":{"contains":{"const":"nsm_binding_unavailable"}}}},
+                                "else": {
+                                    "properties": {"pages":{"const":1},"gaps":{"not":{"contains":{"const":"nsm_binding_unavailable"}}}},
+                                    "if": {"properties":{"done":{"const":true}}},
+                                    "then": {"properties":{"stored":{"const":0}}},
+                                    "else": {"anyOf":[{"properties":{"stored":{"const":1}}},{"properties":{"gaps":{"contains":{"const":"nsm_detection_excluded"}}}}]}
+                                }
+                            },
+                            "else": {
+                                "properties": {
+                                    "pages": {"maximum":1},
+                                    "stored": {"maximum":100},
+                                    "known": {"maximum":100},
+                                    "pending": {"maximum":100},
+                                    "gaps": {"items":{"enum":["sync_paused","nsm_approved_page_only","nsm_time_unknown","nsm_target_unknown"]}}
+                                },
+                                "if": {"properties":{"done":{"const":true}}},
+                                "then": {
+                                    "properties": {
+                                        "pages": {"const":1},
+                                        "pending": {"const":0},
+                                        "gaps": {"contains":{"const":"nsm_approved_page_only"},"not":{"contains":{"const":"sync_paused"}}}
+                                    },
+                                    "anyOf": [{"properties":{"stored":{"minimum":1}}},{"properties":{"known":{"minimum":1}}}]
+                                },
+                                "else": {
+                                    "properties":{"pages":{"const":0},"gaps":{"contains":{"const":"sync_paused"}}},
+                                    "anyOf":[{"properties":{"gaps":{"contains":{"const":"nsm_approved_page_only"}}}},{"properties":{"stored":{"const":0},"known":{"const":0},"pending":{"const":0}}}]
+                                }
+                            }
+                        }
+                    }
+                ],
+                "description": "每个观察点上报一轮进度。NTA、NSM 仅允许告警。NSM 人工交接仅一页，已收、已知和待确认合计至多 100 件。持续出口每轮至多一件，用 nsm_rule_only 说明仅检查获批规则和服务。中断需给 sync_paused，达到页数上限需给 page_limit。"
             },
             "SyncStatus": {
                 "type": "object",
@@ -1106,7 +1275,7 @@
                         "maxItems": 32,
                         "items": {
                             "type": "string",
-                            "enum": ["page_limit","sync_paused","nta_retained_history_only","nta_clues_only","nta_rule_not_approved","nta_time_unknown","ndr_transaction_coverage_unknown","ndr_indirect_observation","ndr_transport_not_approved","ndr_transaction_conflict","ndr_snapshot_expired","ndr_snapshot_changed","ndr_snapshot_reopened","ndr_alert_unknown","ndr_alert_retention_limited","ndr_non_http_signature","ndr_response_status_unsupported"]
+                            "enum": ["page_limit","sync_paused","nsm_rule_only","nsm_detection_excluded","nsm_binding_unavailable","nsm_approved_page_only","nsm_time_unknown","nsm_target_unknown","nta_retained_history_only","nta_clues_only","nta_rule_not_approved","nta_time_unknown","ndr_transaction_coverage_unknown","ndr_indirect_observation","ndr_transport_not_approved","ndr_transaction_conflict","ndr_snapshot_expired","ndr_snapshot_changed","ndr_snapshot_reopened","ndr_alert_unknown","ndr_alert_retention_limited","ndr_non_http_signature","ndr_target_unverified","ndr_response_status_unsupported"]
                         },
                         "description": "固定的产品覆盖限制和本轮暂停原因。未完整确认的扫描缺口可跨轮次保留至末页获确认，计数仅代表本轮。"
                     },

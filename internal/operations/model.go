@@ -1,4 +1,4 @@
-// Package operations 用经过筛选的离线摘要还原事件、复核风险和办理工单。通知仅由本地替身接收。
+// Package operations 用经过筛选的摘要还原事件、复核风险和办理工单，按目标分别核对通知结果。
 package operations
 
 import "time"
@@ -10,16 +10,16 @@ type Batch struct {
 	Policy       *Policy      `json:"policy,omitempty"` // 首次导入须给出完整设置，以后省略表示沿用。
 	Alerts       []Alert      `json:"alerts"`           // 经过核对的最小告警摘要。
 	Assessments  []Assessment `json:"assessments"`      // 各来源独立给出的风险判断。
-	Callbacks    []Callback   `json:"callbacks"`        // 本地通知替身核对后的送达回执。
+	Callbacks    []Callback   `json:"callbacks"`        // 经授权操作员逐项核实的送达回执。
 }
 
-// Policy 将同一域的映射、关联条件和本地通知设置一起修订。变更不追溯改写旧事件。
+// Policy 将同一域的映射、关联条件和通知设置一起修订。变更不追溯改写旧事件。
 type Policy struct {
 	Revision      int64       `json:"revision"`            // 从 1 开始，每次变更加一。
 	WindowSeconds int         `json:"window_seconds"`      // 关联窗口秒数，1 到 86400，右端不含。
 	Minimum       int         `json:"minimum"`             // 成立事件所需的独立事实，1 到 256。
 	Sources       []Source    `json:"sources"`             // 获准来源及其等级映射，最多 64 个。
-	Targets       []Target    `json:"targets"`             // 明确批准的本地替身，最多 16 个。
+	Targets       []Target    `json:"targets"`             // 明确批准的通知目标，最多 16 个。
 	AutoCase      *Automation `json:"auto_case,omitempty"` // 未指定时只由人工建单。
 }
 
@@ -32,13 +32,14 @@ type Source struct {
 	DetailBase string            `json:"detail_base,omitempty"` // 可选的合成详情站点，仅允许 HTTPS 的 .invalid 域名。
 }
 
-// Target 是本地通知替身，绝不包含可访问的网络地址。
+// Target 为工单通知登记收件人和重试条件。网络地址和专用证书只保存在投递进程的本地文件中。
 type Target struct {
-	ID           string `json:"id"`            // 本时段批准的独立目标。
-	Recipient    string `json:"recipient"`     // 对该域有事件读取权的人员编号。
-	Mode         string `json:"mode"`          // ok 正常、down 暂停、unknown 结果未知、off 停用。
-	MaxAttempts  int    `json:"max_attempts"`  // 首次在内的尝试总数，1 到 5。
-	RetrySeconds int    `json:"retry_seconds"` // 暂时不可用时的间隔秒数，1 到 86400。
+	ID            string `json:"id"`                       // 本时段批准的独立目标。
+	Recipient     string `json:"recipient"`                // 对该域有事件读取权的人员编号。
+	Mode          string `json:"mode"`                     // ok、down、unknown 使用本地替身，off 停用，webhook 独立投递。
+	WebhookSHA256 string `json:"webhook_sha256,omitempty"` // 仅 webhook 必填，绑定独立许可、接收地址和证书。
+	MaxAttempts   int    `json:"max_attempts"`             // 首次在内的尝试总数，1 到 5。
+	RetrySeconds  int    `json:"retry_seconds"`            // 暂时不可用时的间隔秒数，1 到 86400。
 }
 
 // Automation 仅在本地管理员显式授权后，为新事件创建一张调查单。

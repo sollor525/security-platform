@@ -36,15 +36,18 @@ type Site struct {
 	Domains    []string `json:"domains"`    // 企业内唯一、与本站点绑定的观察域编号。
 }
 
-// User 是一个企业内的本地账号，显示名可以重复。权限必须显式列出且受角色上限限制。
+// User 是企业内的人员账号。外部账号只凭预先核准的稳定主体号查找，同名账号不会自动合并。
 type User struct {
-	ID          string     `json:"id"`                   // 登录用的稳定主体号。
-	Name        string     `json:"name"`                 // 人员显示名，不可用来登录。
-	Role        string     `json:"role"`                 // 业务运维、安全分析、安全管理、系统管理或审计角色。
-	State       string     `json:"state"`                // active 启用、disabled 停用、retired 永久退役。
-	Domains     []string   `json:"domains"`              // 授权观察域，空集合不允许读取业务对象。
-	Permissions []string   `json:"permissions"`          // 对所有已授权域采用同一组操作许可。
-	ExpiresAt   *time.Time `json:"expires_at,omitempty"` // 可选截止时刻，到达即无效，不改变登记状态。
+	ID              string     `json:"id"`                         // 登录用的稳定主体号。
+	Name            string     `json:"name"`                       // 人员显示名，不可用来登录。
+	Role            string     `json:"role"`                       // 业务运维、安全分析、安全管理、系统管理或审计角色。
+	State           string     `json:"state"`                      // active 启用、disabled 停用、retired 永久退役。
+	Domains         []string   `json:"domains"`                    // 授权观察域，空集合不允许读取业务对象。
+	Permissions     []string   `json:"permissions"`                // 对所有已授权域采用同一组操作许可。
+	ExpiresAt       *time.Time `json:"expires_at,omitempty"`       // 可选截止时刻，到达即无效，不改变登记状态。
+	AuthMethod      string     `json:"auth_method,omitempty"`      // 空值为本地登录，oidc 为单点登录，ldaps 为加密企业目录。
+	Issuer          string     `json:"issuer,omitempty"`           // 仅供配置核对的固定身份服务地址，不随人员设置查询返回。
+	ExternalSubject string     `json:"external_subject,omitempty"` // 签发方内稳定且区分大小写的主体号，不用邮箱或显示名代替。
 }
 
 // Source 属于单个企业，在本次经核验的请求内有效。产品额度按实例分别计算。
@@ -69,15 +72,18 @@ type Source struct {
 
 // Scope 由服务端在每次业务调用时读取。回调只能读取，不得修改或在事务结束后用于授权。
 type Scope struct {
-	Restricted     bool     `json:"restricted,omitempty"` // 恢复期间只开放已重新核准的查询。
-	EnterpriseID   string   `json:"enterprise_id"`        // 账号所属的企业 UUID。
-	EnterpriseName string   `json:"enterprise_name"`      // 企业显示名。
-	PrincipalID    string   `json:"principal_id"`         // 本地账号的稳定主体号。
-	Name           string   `json:"name"`                 // 账号显示名。
-	Role           string   `json:"role"`                 // 已核准的角色，不能替代具体许可。
-	Revision       int64    `json:"revision"`             // 本次授权采用的企业策略修订。
-	Domains        []string `json:"domains"`              // 获准的观察域，查询和聚合均只能在此范围内进行。
-	Permissions    []string `json:"permissions"`          // 明确获准的操作，不支持通配符。
+	Restricted     bool     `json:"restricted,omitempty"`   // 恢复期间只开放已重新核准的查询。
+	EnterpriseID   string   `json:"enterprise_id"`          // 账号所属的企业 UUID。
+	EnterpriseName string   `json:"enterprise_name"`        // 企业显示名。
+	PrincipalID    string   `json:"principal_id"`           // 本地账号的稳定主体号。
+	Name           string   `json:"name"`                   // 账号显示名。
+	Role           string   `json:"role"`                   // 已核准的角色，不能替代具体许可。
+	Revision       int64    `json:"revision"`               // 本次授权采用的企业策略修订。
+	Domains        []string `json:"domains"`                // 获准的观察域，查询和聚合均只能在此范围内进行。
+	Permissions    []string `json:"permissions"`            // 明确获准的操作，不支持通配符。
+	AuthMethod     string   `json:"auth_method,omitempty"`  // 本次会话实际采用的登录方式，空值表示本地。
+	MFA            bool     `json:"mfa,omitempty"`          // 仅在签发方证明本次已按获准强度完成多因素核验时为真。
+	RequiresMFA    bool     `json:"requires_mfa,omitempty"` // 因本次登录缺少多因素依据而收起部分高风险权限。
 }
 
 // Allows 只匹配明确授予的操作；空权限或未知操作不自动放行。

@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/netip"
@@ -20,8 +22,8 @@ import (
 // localResponse 只在进程内接收测试请求，返回指定的本机替身结果，不打开网络连接。
 type localResponse func(*http.Request) (*http.Response, error)
 
-// RoundTrip 用本次测试提供的返回值代替真实中心。调用后关闭请求体，模拟传输层的资源边界。
-func (reply localResponse) RoundTrip(req *http.Request) (*http.Response, error) {
+// send 用本次测试提供的返回值代替真实中心。调用后关闭请求体，模拟传输层的资源边界。
+func (reply localResponse) send(req *http.Request, _ func() bool) (*http.Response, error) {
 	defer req.Body.Close()
 	return reply(req)
 }
@@ -137,7 +139,7 @@ func TestDeliveryAcknowledgement(t *testing.T) {
 				return &http.Response{StatusCode: tc.code, Header: header, Body: io.NopCloser(reader)}, nil
 			})
 			var out bytes.Buffer
-			err := deliverHead(addr, reply, plan, dir, &out)
+			err := deliverHead(addr, reply.send, plan, dir, "", &out)
 			if calls != 1 {
 				t.Fatal("单次交接未严格限定一次请求")
 			}
@@ -180,8 +182,66 @@ func TestDeliveryConcurrentAck(t *testing.T) {
 			Body: io.NopCloser(bytes.NewReader(queueBytes(t, next)))}, nil
 	})
 	var out bytes.Buffer
-	err = deliverHead(netip.MustParseAddrPort("[::1]:9443"), reply, plan, dir, &out)
+	err = deliverHead(netip.MustParseAddrPort("[::1]:9443"), reply.send, plan, dir, "", &out)
 	if err == nil || out.Len() != 0 || !bytes.Equal(invoke(t, dir, "next", nil, false), second) {
 		t.Fatal("迟到回执释放了未交付的下一批")
+	}
+}
+
+// TestDeliveryPermit 只取本次交接的许可期限。等待中心回执时撤权又恢复，即使回执完全正确也不能确认旧批次。
+func TestDeliveryPermit(t *testing.T) {
+	s, dir := pollFixture(t, 1, func(req *http.Request) (*http.Response, error) {
+		if req.URL.EscapedPath() == modelPath+"ietf-interfaces" {
+			return sampleResponse(200, modelJSON("ietf-interfaces", "2018-02-20")), nil
+		}
+		return sampleResponse(200, `{"ietf-interfaces:interface":[{"name":"GE0/1","if-index":7,"oper-status":"up"}]}`), nil
+	})
+	// 合成任务只需一份范围稳定的测试许可，连接材料由真实握手联验单独核对。
+	permit := filepath.Join(t.TempDir(), "device.json")
+	s.permit.Enabled = true
+	s.permit.ValidUntil = time.Now().UTC().Add(8 * time.Second)
+	item := s.plan.Items[0]
+	s.permit.Devices = []approvedDevice{{DeviceID: item.DeviceID, DeviceEpoch: item.DeviceEpoch,
+		Ports: []approvedPort{{PortID: item.PortID, PortEpoch: item.PortEpoch, Name: "GE0/1", Index: 7, Items: []string{item.ID}}}}}
+	data := queueBytes(t, s.permit)
+	if err := os.WriteFile(permit, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, scope, err := loadPermit(permit, s.permit.PlanSHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.scope = scope
+	if err := s.run(context.Background(), dir, false, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	before := queueRead(t, filepath.Join(dir, queueData))
+	reply := func(req *http.Request, allowed func() bool) (*http.Response, error) {
+		defer req.Body.Close()
+		got, ok := req.Context().Deadline()
+		if !ok || !got.Equal(s.permit.ValidUntil) || !allowed() {
+			t.Fatal("未绑定本次许可范围和截止时刻")
+		}
+		body, err := io.ReadAll(req.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(permit+".new", data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(permit+".new", permit); err != nil {
+			t.Fatal(err)
+		}
+		if allowed() {
+			t.Fatal("许可替换后恢复了原请求的权限")
+		}
+		receipt := regional.Receipt{EnterpriseID: s.plan.EnterpriseID, CollectorID: s.plan.CollectorID, Domain: s.plan.Domain,
+			Cycle: s.plan.Cycle, Lease: s.plan.ExpectedRevision + 1, Sequence: 1, Accepted: 1, BatchSHA256: fmt.Sprintf("%x", sha256.Sum256(body))}
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}},
+			Body: io.NopCloser(bytes.NewReader(queueBytes(t, receipt)))}, nil
+	}
+	err = deliverHead(netip.MustParseAddrPort("127.0.0.1:443"), reply, s.plan, dir, permit, io.Discard)
+	if !errors.Is(err, errPermitChanged) || !bytes.Equal(before, queueRead(t, filepath.Join(dir, queueData))) {
+		t.Fatalf("撤权后仍确认了在途请求，错误 %v", err)
 	}
 }

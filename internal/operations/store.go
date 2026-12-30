@@ -205,7 +205,8 @@ func (w *work) snapshot(s access.Scope) (Snapshot, error) {
 		return Snapshot{}, err
 	}
 	rows, err = w.tx.Query(w.ctx, `
-        SELECT delivery_id,case_id,revision,target_id,status,attempts,
+        SELECT delivery_id,case_id,revision,target_id,
+            CASE WHEN webhook_sha256 IS NULL THEN 'local' ELSE 'webhook' END,status,attempts,
             ARRAY(SELECT result FROM security_platform.operation_attempts a
             WHERE a.delivery_id=d.delivery_id ORDER BY attempt)
         FROM security_platform.operation_deliveries d WHERE enterprise_id=$1 AND domain_id=$2

@@ -419,8 +419,8 @@ def check_assistant(env, users):
     require(len(author.call("/operations?domain=east-prod")["cases"]) == 1, "确认草稿不能直接生成工单")
 
 
-def verify_business(env, port, serve, browser, drill=None, capacity=False, contract=None):
-    """核对建档、授权、合成接入、撤权和审计。可按同一份接口文档检查实际结果，退出时移除测试资料。"""
+def verify_business(env, port, serve, browser, drill=None, measured=None, contract=None):
+    """核对建档、授权、合成接入、撤权和审计。可核对实际响应契约，采样时只传入本轮存活的服务句柄，退出时移除测试资料。"""
     with tempfile.TemporaryDirectory(prefix="sp-local-", dir="/tmp") as directory:
         work = Path(directory)
         config, passwords, original = initialize(env, port, browser)
@@ -450,12 +450,12 @@ def verify_business(env, port, serve, browser, drill=None, capacity=False, contr
                                              "passwords": passwords, "fixture": str(work),
                                              "database": env["SP_DATABASE_URL"]}).encode())
         check_report_gaps(env, work, config, users)
-        if capacity:
+        if measured is not None:
             from capacity import measure
             # 将先前人工工单产生的本地通知与产品收件量测分开。
             run(env, "worker", "-once")
-            with serve(env, args) as service_port:
-                measure(env, port, service_port, work, config, passwords)
+            with serve(env, args, measured=measured) as service_port:
+                measure(env, port, service_port, work, config, passwords, measured)
         if drill:
             # 刚建的故障工单保证备份中有待办理通知，不依赖先前测试是否超过重试间隔。
             author = users["reviewer"]

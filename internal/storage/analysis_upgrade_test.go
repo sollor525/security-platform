@@ -2,18 +2,15 @@ package storage
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/sollor525/security-platform/internal/access"
 	"github.com/sollor525/security-platform/internal/analysis"
 	"github.com/sollor525/security-platform/internal/analysisdb"
 	"github.com/sollor525/security-platform/internal/analytics"
@@ -79,16 +76,7 @@ func (*upgradeArchive) DeleteSegments(context.Context, analysisdb.Scope, []strin
 // seedLegacyAnalysis 使用尚未分片时的列写入旧资料，返回过期保全件的回执供迁移后验证。
 func seedLegacyAnalysis(t *testing.T, ctx context.Context, pool *pgxpool.Pool) string {
 	t.Helper()
-	_, err := access.Configure(ctx, pool, access.Config{EnterpriseID: upgradeEnterprise, Name: "旧企业", IdleMinutes: 5, MaxMinutes: 10,
-		Sites:     []access.Site{{ID: "site", Name: "测试站点", Department: "开发", Owner: "维护", Domains: []string{"east"}}},
-		Users:     []access.User{{ID: "user", Name: "值班", Role: "analyst", State: "active", Domains: []string{"east"}, Permissions: []string{"analysis.read"}}},
-		Passwords: map[string]string{"user": rand.Text()},
-		Sources: []access.Source{{ID: "orders", Name: "订单", Kind: "product", Product: "nsm", State: "active", Owner: "维护",
-			CertificateSHA256: strings.Repeat("a", 64), Domains: []string{"east"}, MaxBodyBytes: 4096,
-			MaxPending: 100, MaxPendingBytes: 409600, RatePerSecond: 100, ReplaySeconds: 3600}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	// 历史库没有外部身份列，按当时的字段建最小授权，不调用依赖现行结构的配置入口。
 	// 当前配置入口会维护新版依赖表，因此这里明确采用旧版的设置、已协商观察点和发布位置。
 	exec := func(sql string, args ...any) {
 		t.Helper()
@@ -96,6 +84,16 @@ func seedLegacyAnalysis(t *testing.T, ctx context.Context, pool *pgxpool.Pool) s
 			t.Fatal(err)
 		}
 	}
+	exec(`INSERT INTO security_platform.enterprises(enterprise_id) VALUES($1)`, upgradeEnterprise)
+	exec(`INSERT INTO security_platform.access_policies VALUES($1,'旧企业',1,5,10)`, upgradeEnterprise)
+	exec(`INSERT INTO security_platform.sites VALUES($1,'site','测试站点','开发','维护')`, upgradeEnterprise)
+	exec(`INSERT INTO security_platform.domains VALUES($1,'east','site')`, upgradeEnterprise)
+	exec(`INSERT INTO security_platform.principals(enterprise_id,principal_id,kind,name,state,role,permissions,password_hash)
+        VALUES($1,'user','user','值班','active','analyst','{analysis.read}',sha256('fixture'::bytea))`, upgradeEnterprise)
+	exec(`INSERT INTO security_platform.principals(enterprise_id,principal_id,kind,name,state,owner,product,certificate_sha256,
+        source_revision,max_body_bytes,max_pending,max_pending_bytes,rate_per_second,replay_seconds)
+        VALUES($1,'orders','product','订单','active','维护','nsm',repeat('a',64),1,4096,100,409600,100,3600)`, upgradeEnterprise)
+	exec(`INSERT INTO security_platform.principal_domains VALUES($1,'user','east'),($1,'orders','east')`, upgradeEnterprise)
 	exec(`INSERT INTO security_platform.analysis_policies (enterprise_id,domain_id,revision,settings)
         VALUES ($1,'east',1,'{"enterprise_id":"11111111-1111-4111-8111-111111111111","domain":"east","enabled":true,
         "retention_seconds":7200,"revisions":{"orders":1},"grants":[{"source":"orders","product":"nsm",

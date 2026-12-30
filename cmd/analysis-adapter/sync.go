@@ -12,12 +12,13 @@ import (
 
 	"github.com/sollor525/security-platform/internal/analysisadapter"
 	"github.com/sollor525/security-platform/internal/analysissync"
+	"github.com/sollor525/security-platform/internal/nsmadapter"
 	"github.com/sollor525/security-platform/internal/ntaadapter"
 	"github.com/sollor525/security-platform/internal/strictjson"
 )
 
-// syncCommand 只接受显式的本机配置，按已批准的产品选择适配器。单轮和连续运行使用同一断点。
-func syncCommand(args []string, out io.Writer) error {
+// syncCommand 按本机许可选择只读适配器。NSM 只接受从标准输入交付一页，其他来源可按原断点轮询。
+func syncCommand(args []string, in io.Reader, out io.Writer) error {
 	flags := flag.NewFlagSet("sync", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	path := flags.String("config", "", "本机只读同步配置文件")
@@ -42,6 +43,16 @@ func syncCommand(args []string, out io.Writer) error {
 		src, err = analysisadapter.Open(cfg)
 	case "nta":
 		src, err = ntaadapter.Open(cfg)
+	case "nsm":
+		if !*once {
+			return errors.New("NSM 仅允许 -once 交付一页经单独批准的查看者事件，不能连续读取")
+		}
+		// 在建立平台连接之前核对本次页原文。即使有待发页，也不能改用另一份许可或资料重试。
+		raw, readErr := io.ReadAll(io.LimitReader(in, nsmadapter.MaxPageBytes+1))
+		if readErr != nil {
+			return errors.New("未能读取 NSM 脱敏事件页")
+		}
+		src, err = nsmadapter.Open(cfg, raw)
 	default:
 		return errors.New("同步仅支持已核实的本机产品")
 	}

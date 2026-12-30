@@ -98,7 +98,7 @@ func detach(ctx context.Context, tx pgx.Tx, enterprise, domain string, counts *R
 		return nil, access.ErrForbidden
 	}
 	// 只清除到期且未保全的受限正文。查重所需的交付号、摘要及首次受理凭据继续保留。
-	tag, err = tx.Exec(ctx, `UPDATE security_platform.analysis_events SET original=NULL,related_keys=NULL
+	tag, err = tx.Exec(ctx, `UPDATE security_platform.analysis_events SET original=NULL,related_keys=NULL,nsm_hit=NULL
         WHERE enterprise_id=$1 AND domain_id=$2 AND expires_at<=clock_timestamp()
         AND hold_ticket IS NULL AND original IS NOT NULL`, enterprise, domain)
 	if err != nil {

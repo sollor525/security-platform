@@ -82,12 +82,14 @@ func finish(ctx context.Context, pool *pgxpool.Pool, c claim) error {
 		if err := control.Check(ctx, tx, "worker"); err != nil {
 			return err
 		}
-		var enterprise, instance, domain string
+		var enterprise, instance, domain, declaration string
+		var revision int64
 		var raw, digest []byte
 		err := tx.QueryRow(ctx, `
-            SELECT enterprise_id::text,instance_id,domain_id,original,digest
+            SELECT enterprise_id::text,instance_id,domain_id,original,digest,
+                COALESCE(access_revision,0),COALESCE(capability_revision::text,'')
             FROM security_platform.connector_events WHERE receipt_id=$1`, c.receiptID).
-			Scan(&enterprise, &instance, &domain, &raw, &digest)
+			Scan(&enterprise, &instance, &domain, &raw, &digest, &revision, &declaration)
 		if err != nil {
 			return err
 		}
@@ -111,7 +113,7 @@ func finish(ctx context.Context, pool *pgxpool.Pool, c claim) error {
 			if err != nil || e.InstanceID != instance || e.Domain != domain {
 				result = outcome{state: "rejected", reason: "invalid_original"}
 			} else {
-				result, err = verify(ctx, tx, enterprise, e, version)
+				result, err = verify(ctx, tx, enterprise, e, version, revision, declaration)
 				if err != nil {
 					return err
 				}
@@ -149,17 +151,29 @@ func timestamp(text *string) (*time.Time, error) {
 	return &value, nil
 }
 
-// verify 复核当前权限及对象上下文。无法确认的事实保留原件和原因，不制造父主机或覆盖当前资产。
-func verify(ctx context.Context, tx pgx.Tx, enterprise string, e event, version int64) (outcome, error) {
+// verify 在来源锁下复核首次许可、能力声明及对象上下文。许可失效或无法确认时保留原件和原因，不发布资产。
+func verify(ctx context.Context, tx pgx.Tx, enterprise string, e event, version, revision int64, declaration string) (outcome, error) {
 	s, err := access.ResolveSource(ctx, tx, enterprise, e.InstanceID)
+	var current string
 	if err == nil {
-		err = checkDomain(ctx, tx, s, e.Domain)
+		current, err = checkDomain(ctx, tx, s, e.Domain)
 	}
 	if errors.Is(err, access.ErrForbidden) || errors.Is(err, access.ErrUnauthenticated) {
 		return outcome{state: "held", reason: "source_inactive"}, nil
 	}
 	if err != nil {
 		return outcome{}, err
+	}
+	// 旧版没有保存首次授权的待办也须留待核实。即使原来源后来恢复授权，旧待办也不能自动转为已发布。
+	if revision != s.Revision || declaration != current {
+		return outcome{state: "held", reason: "source_inactive"}, nil
+	}
+	closed, err := epochClosed(ctx, tx, s, e.SourceEpoch)
+	if err != nil {
+		return outcome{}, err
+	}
+	if closed {
+		return outcome{state: "held", reason: "source_inactive"}, nil
 	}
 	addr, err := netip.ParseAddr(e.Data.Address)
 	if err != nil {

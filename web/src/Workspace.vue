@@ -208,7 +208,10 @@ onBeforeUnmount(unsubscribe)
             <div class="account">
                 <div class="person">
                     <UserRound aria-hidden="true" />
-                    <div><strong>{{ scope.name }}</strong><small>{{ scope.principal_id }}</small></div>
+                    <div>
+                        <strong>{{ scope.name }}</strong><small>{{ scope.principal_id }}</small>
+                        <small v-if="scope.auth_method">{{ scope.auth_method === 'oidc' ? '单点登录' : '企业目录' }}{{ scope.mfa ? ' · 多因素已核验' : '' }}</small>
+                    </div>
                 </div>
                 <button :disabled="busy" @click="leavePage() && emit('logout')"><LogOut aria-hidden="true" />退出登录</button>
             </div>
@@ -226,6 +229,7 @@ onBeforeUnmount(unsubscribe)
                 </div>
             </header>
             <div :key="domain" class="content">
+                <p v-if="scope.requires_mfa" class="notice" role="status">部分操作需要多因素认证。请使用已核准的企业单点登录账号完成认证。</p>
                 <p v-if="scope.restricted" class="notice" role="status">服务恢复中，当前仅开放授权查询。编辑、下载和后台任务暂未开放。</p>
                 <p v-if="error" role="alert">{{ error }}</p>
                 <p v-if="connection === 'offline'" class="notice" role="status">订阅已中断，正在重连。页面内容可能已过期。</p>

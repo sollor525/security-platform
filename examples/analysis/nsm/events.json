@@ -1,0 +1,40 @@
+{
+    "as_of": "2026-12-20T08:00:03Z",
+    "channel": "enabled",
+    "items": [
+        {
+            "id": "row-0123456789abcdef0123456789abcdef",
+            "host_id": "host-17",
+            "host_name": "合成主机",
+            "installation_id": "install-agent",
+            "group": "east",
+            "kind": "detection_event",
+            "agent_id": "nginx",
+            "boot_id": "01234567-89ab-cdef-0123-456789abcdef",
+            "producer_id": "delivery-one",
+            "message_id": "finding-1",
+            "sequence": "1",
+            "received_at": "2026-12-20T08:00:02.000123Z",
+            "observed_at": "2026-12-20T08:00:01.123456789Z",
+            "state": "verified",
+            "summary": "检测事件，处置结果另查",
+            "details": {
+                "asset_id": "listener-one",
+                "asset_producer": "assets-one",
+                "mechanism": "nginx_http1_request",
+                "request_number": "3",
+                "revision": "21",
+                "rule_id": "4294967295",
+                "rule_kind": "vulnerability",
+                "rule_revision": "55",
+                "severity": "3",
+                "trigger_policy_id": "policy-one",
+                "trigger_policy_revision": "34",
+                "trigger_sequence": "18446744073709551615",
+                "worker_id": "worker-one"
+            }
+        }
+    ],
+    "next_cursor": null,
+    "prev_cursor": null
+}

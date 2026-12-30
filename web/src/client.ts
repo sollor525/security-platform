@@ -5,7 +5,10 @@ export interface Scope {
     principal_id: string    // 当前账号，显示名重复时可用于区分。
     name: string            // 用户显示名。
     role: string            // 角色仅供说明。
-    restricted?: boolean  // 恢复时仅开放重新授权后的基础查询。
+    restricted?: boolean    // 恢复时仅开放重新授权后的基础查询。
+    auth_method?: 'oidc' | 'ldaps' // 本次登录方式，空值为本地账号。
+    mfa?: boolean            // 身份服务已核实额外认证因素。
+    requires_mfa?: boolean   // 受限操作因本次缺少多因素证明而收起。
     revision: number        // 当前授权修订，更改后需重新登录。
     domains: string[]       // 可选观察域，空集合没有业务权限。
     permissions: string[]   // 已批准的操作，用于裁剪菜单和按钮。
@@ -19,7 +22,7 @@ let expected = ''
 export function setIdentity(scope: Scope | null) {
     session.abort()
     session = new AbortController()
-    expected = scope ? [scope.enterprise_id, scope.principal_id, scope.revision].join(':') : ''
+    expected = scope ? [scope.enterprise_id, scope.principal_id, scope.revision].join(':') + (scope.mfa ? ':mfa' : '') : ''
 }
 
 // 管理接口只暴露稳定的失败类别。错误正文不会插入页面。
@@ -48,7 +51,8 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
     const headers = new Headers()
     if (options.body != null) headers.set('Content-Type', 'application/json')
     if (expected) headers.set('X-SP-Scope', expected)
-    const signals = [session.signal, AbortSignal.timeout(12000)]
+    // 目录登录还要等待远端认证和本地审计完成，保留响应传输时间。
+    const signals = [session.signal, AbortSignal.timeout(path === '/identity/directory' ? 18000 : 12000)]
     if (options.signal) signals.push(options.signal)
     const signal = AbortSignal.any(signals)
     try {

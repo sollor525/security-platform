@@ -24,8 +24,8 @@ SERVE_ARGS = ("serve", "-listen", "127.0.0.1:0")
 
 
 @contextmanager
-def serve(env, args=SERVE_ARGS):
-    """启动本机人员或产品入口，从日志读取随机端口。无论验收成败都回收子进程。"""
+def serve(env, args=SERVE_ARGS, *, measured=None):
+    """启动本机人员或产品入口，从日志读取随机端口。只在容量采样期间借出进程句柄，退出时撤下并回收。"""
     with tempfile.TemporaryFile() as log:
         server = subprocess.Popen(
             [PLATFORM, *args], cwd=ROOT, env=env,
@@ -37,7 +37,16 @@ def serve(env, args=SERVE_ARGS):
             while server.poll() is None and time.monotonic() < deadline:
                 match = re.search(rb"https?://127\.0\.0\.1:(\d+)", os.pread(log.fileno(), 8192, 0))
                 if match:
-                    yield int(match.group(1))
+                    # 隔离空间内本脚本可能接管已退出的浏览器子进程，采样只能使用这里明确启动的两个入口。
+                    if measured is not None:
+                        if args[0] in measured:
+                            raise RuntimeError("同一角色已有采样中的入口")
+                        measured[args[0]] = server
+                    try:
+                        yield int(match.group(1))
+                    finally:
+                        if measured is not None:
+                            del measured[args[0]]
                     break
                 time.sleep(0.05)
             else:
@@ -98,7 +107,7 @@ def check_web(port):
         raise RuntimeError(f"首页缺少必要资源引用 {sorted(required)}")
 
 
-def check_packages(env, postgres, directory, connection, race):
+def check_packages(env, postgres, directory, connection, race, browser=False):
     """每个含实库用例的包各用一个私有数据库。只有存储包需要从完全空白的数据库验证升级。"""
     folders = sorted({p.parent for p in ROOT.glob("internal/*/*_test.go")
                       if re.search(r"SP_TEST_(?:RECOVERY_)?DATABASE_URL", p.read_text())})
@@ -114,6 +123,13 @@ def check_packages(env, postgres, directory, connection, race):
         package_env = dict(env, GOPROXY="off", GOTOOLCHAIN="local")
         key = "SP_TEST_RECOVERY_DATABASE_URL" if folder.name == "recovery" else "SP_TEST_DATABASE_URL"
         package_env[key] = dsn
+        # 只把真实目录验收的开关送到控制台测试，不能继承本机已有的身份服务配置。
+        if folder.name == "console" and os.environ.get("SP_TEST_OPENLDAP") == "1":
+            package_env["SP_TEST_OPENLDAP"] = "1"
+        if browser and folder.name == "console":
+            package_env["SP_TEST_IDENTITY_BROWSER"] = "1"
+            if os.environ.get("SP_SCREENSHOTS"):
+                package_env["SP_SCREENSHOTS"] = str(Path(os.environ["SP_SCREENSHOTS"]).resolve())
         command = ["go", "test", "-count=1"]
         if race:
             command.append("-race")
@@ -122,7 +138,7 @@ def check_packages(env, postgres, directory, connection, race):
 
 
 def verify(directory, test_storage, business=False, browser=False, recovery=False, capacity=False, race=False,
-           contract=None, analysis=False, preview=False):
+           contract=None, analysis=False, preview=False, site=None):
     """在专属目录验证迁移和服务。交互试用只保留本次分析会话，不将人工浏览计为自动验收。"""
     bindir = os.environ.get("PG_BINDIR")
     # 不继承调用方的连接参数和服务配置。数据库进程始终从私有目录启动。
@@ -158,7 +174,7 @@ def verify(directory, test_storage, business=False, browser=False, recovery=Fals
     try:
         start()
         if test_storage:
-            check_packages(env, postgres, directory, connection, race)
+            check_packages(env, postgres, directory, connection, race, browser)
 
         for command in (("check",), SERVE_ARGS):
             result = subprocess.run([PLATFORM, *command], cwd=ROOT, env=platform_env,
@@ -167,6 +183,39 @@ def verify(directory, test_storage, business=False, browser=False, recovery=Fals
                 raise RuntimeError(f"{command[0]} 应当拒绝未迁移的数据库，实际输出 {result.stderr}")
         for command in ("migrate", "migrate", "check"):
             subprocess.run([PLATFORM, command], cwd=ROOT, env=platform_env, timeout=15, check=True)
+
+        # 各类企业接入使用独立空库，不把新角色、通知或采样混入原有对照组。
+        for name in site or ():
+            database = name + "_trial"
+            postgres("createdb", "-h", directory, "-p", "5432", "-U", "smoke", database)
+            trial = dict(env, SP_DATABASE_URL=connection + " dbname=" + database)
+            if browser:
+                trial["SP_TEST_SITE_BROWSER"] = "1"
+            subprocess.run([PLATFORM, "migrate"], cwd=ROOT, env=trial, timeout=15, check=True)
+            if name == "oidc":
+                from oidc_check import verify_oidc
+                verify_oidc(trial, serve)
+            if name == "requests":
+                from request_check import verify_requests
+                verify_requests(trial, serve)
+            if name == "request_restart":
+                from request_recovery import verify_restart
+                verify_restart(trial, serve)
+            if name == "ndr":
+                from ndr_live import verify_ndr
+                verify_ndr(trial, serve)
+            if name in ("nsm", "joint"):
+                from nsm_live import verify_nsm
+                verify_nsm(trial, serve, with_ndr=name == "joint")
+            if name == "device_live":
+                from device_live import verify_live_device
+                verify_live_device(trial)
+            if name == "device":
+                from device_check import verify_device
+                verify_device(trial)
+            if name == "webhook":
+                from webhook_check import verify_webhook
+                verify_webhook(trial)
 
         if analysis or preview:
             from analysis_check import verify_analysis
@@ -182,7 +231,8 @@ def verify(directory, test_storage, business=False, browser=False, recovery=Fals
                             (postgres, directory, connection) if recovery else None, test_storage, preview, benchmark)
             if preview:
                 return
-        with serve(platform_env) as port:
+        measured = {} if capacity else None
+        with serve(platform_env, measured=measured) as port:
             request(port, "/livez", status="ok")
             request(port, "/readyz", status="ready")
             check_web(port)
@@ -194,7 +244,7 @@ def verify(directory, test_storage, business=False, browser=False, recovery=Fals
                 if recovery:
                     from recovery import Drill
                     drill = Drill(platform_env, postgres, directory, connection, serve)
-                verify_business(platform_env, port, serve, browser, drill, capacity, contract)
+                verify_business(platform_env, port, serve, browser, drill, measured, contract)
                 if contract is not None:
                     contract.finish()
             stop()
@@ -214,9 +264,12 @@ if __name__ == "__main__":
     parser.add_argument("--contract", action="store_true", help="执行业务检查，并按 OpenAPI 3.1 核对示例及实际往返数据")
     parser.add_argument("--browser", action="store_true", help="执行上述业务检查和 Playwright 页面回归")
     parser.add_argument("--recovery", action="store_true", help="使用本次临时库的逻辑备份验证隔离恢复与换主")
+    parser.add_argument("--site", nargs="*", choices=("device", "device_live", "webhook", "nsm", "ndr", "joint",
+                                                     "requests", "request_restart", "oidc"),
+                        help="隔离验证企业接入，默认仅检查设备和通知。真实业务或独立签发方须显式选定")
     parser.add_argument("--capacity", action="store_true", help="在本机合成样例上重复测量接收、查询和图表")
     parser.add_argument("--analysis", action="store_true", help="用私有 ClickHouse 和独立的 PostgreSQL 库验证多来源分析")
-    parser.add_argument("--analysis-preview", action="store_true", help="在本机交互试用订单分析，按回车补交响应和结束试用")
+    parser.add_argument("--analysis-preview", action="store_true", help="在本机交互试用订单分析，按回车补交响应、载入跨产品告警和结束试用")
     parser.add_argument("--race", action="store_true", help="运行实库测试时同时启用 Go 竞态检测")
     args = parser.parse_args()
     if args.analysis_preview:
@@ -226,6 +279,10 @@ if __name__ == "__main__":
             parser.error("交互试用须从本地终端启动")
     if args.race and not args.test_storage:
         parser.error("--race 需与 --test-storage 一起使用")
+    if args.site is not None:
+        if args.analysis_preview:
+            parser.error("--site 不可与交互试用合用")
+        args.site = list(dict.fromkeys(args.site or ("device", "webhook")))
     contract = None
     if args.contract:
         # 默认验收和试用包不加载额外的校验库。主动选择时缺少依赖须在准备测试库之前明确失败。
@@ -238,7 +295,7 @@ if __name__ == "__main__":
     work = Path(tempfile.mkdtemp(prefix="sp-smoke-", dir="/tmp"))
     try:
         verify(work, args.test_storage, args.business, args.browser, args.recovery, args.capacity, args.race, contract,
-               args.analysis, args.analysis_preview)
+               args.analysis, args.analysis_preview, args.site)
     finally:
         # 如果连停机都失败，不删除仍可能被数据库使用的目录。
         if any((work / folder / "postmaster.pid").exists() for folder in ("data", "second")):

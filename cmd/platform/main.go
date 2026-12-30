@@ -27,7 +27,7 @@ import (
 	"github.com/sollor525/security-platform/internal/storage"
 )
 
-const usage = "用法：platform migrate | check | configure 文件 | import 类型 文件 | retention -file 文件 | recovery [-file 文件] | regional-configure -file 文件 | regional-import -enterprise 企业 -source 来源 -file 文件 | serve [-listen 地址] [-web 目录] | integration -listen 地址 -ca 文件 -cert 文件 -key 文件 | worker [-once] | analysis-configure -file 文件 | analysis-init | analysis-worker -enterprise 企业 -domain 域 [-once [-rebuild]] | analysis-preserve -file 文件 | analysis-clean -enterprise 企业 -domain 域 [-watch] | analysis-status -enterprise 企业 -domain 域"
+const usage = "用法：platform migrate | check | configure 文件 | import 类型 文件 | retention -file 文件 | recovery [-file 文件] | regional-configure -file 文件 | regional-import -enterprise 企业 -source 来源 -file 文件 | serve [-listen 地址] [-web 目录] [-identity 身份配置] | integration -listen 地址 -ca 文件 -cert 文件 -key 文件 | worker [-once] | webhook -file 文件 [-once 或 -check] | analysis-configure -file 文件 | analysis-init | analysis-worker -enterprise 企业 -domain 域 [-once [-rebuild]] | analysis-preserve -file 文件 | analysis-clean -enterprise 企业 -domain 域 [-watch] | analysis-status -enterprise 企业 -domain 域"
 
 // main 将终止信号传给运行中的操作。失败时仅打印已经去除连接信息的错误。
 func main() {
@@ -44,10 +44,12 @@ type options struct {
 	command            string         // 运行角色或维护操作。
 	addr               netip.AddrPort // 仅限本机回环地址，端口 0 允许系统分配。
 	web                string         // 管理页面的构建目录。
+	identity           string         // 管理入口专用的企业身份配置文件，省略时仅允许本地登录。
 	cert, key, ca      string         // 接入服务的证书、私钥和可信客户端签发机构文件。
 	kind, file         string         // 导入类别及本地资料路径。
 	enterprise, source string         // 命令行固定所属企业，区域导入另需指定来源。
 	once               bool           // 后台处理一批已提交任务后退出。
+	check              bool           // 仅离线核对通知目标，不连接数据库或外部服务。
 	domain             string         // 分析进程只操作显式指定的一域。
 	rebuild            bool           // 仅允许人工单次重建已发布结果。
 	watch              bool           // 独立维护进程每分钟检查一次到期资料。
@@ -93,9 +95,14 @@ func parseOptions(args []string) (options, error) {
 			flags.StringVar(&o.enterprise, "enterprise", "", "企业编号")
 			flags.StringVar(&o.source, "source", "", "已登记的采集器")
 		}
+	case "webhook":
+		flags.StringVar(&o.file, "file", "", "通知接收端与许可")
+		flags.BoolVar(&o.once, "once", false, "处理一批已批准的投递后退出")
+		flags.BoolVar(&o.check, "check", false, "离线核对许可并输出待审批的目标摘要")
 	case "worker":
 		flags.BoolVar(&o.once, "once", false, "处理一批待核验记录后退出")
 	case "serve":
+		flags.StringVar(&o.identity, "identity", "", "企业身份配置文件")
 		flags.StringVar(&listen, "listen", "127.0.0.1:8080", "本机回环地址和端口")
 		flags.StringVar(&o.web, "web", "web/dist", "前端构建目录")
 	case "integration":
@@ -109,7 +116,7 @@ func parseOptions(args []string) (options, error) {
 	if err := flags.Parse(args[1:]); err != nil {
 		return o, err
 	}
-	if flags.NArg() != 0 ||
+	if flags.NArg() != 0 || (o.command == "webhook" && (strings.TrimSpace(o.file) == "" || o.check && o.once)) ||
 		((o.command == "retention" || strings.HasPrefix(o.command, "regional-") || o.command == "analysis-configure" || o.command == "analysis-preserve") && strings.TrimSpace(o.file) == "") ||
 		((o.command == "analysis-worker" || o.command == "analysis-clean" || o.command == "analysis-status") && (strings.TrimSpace(o.enterprise) == "" || strings.TrimSpace(o.domain) == "" || o.rebuild && !o.once)) ||
 		(o.command == "regional-import" && (o.enterprise == "" || o.source == "")) || (o.command == "serve" && strings.TrimSpace(o.web) == "") ||
@@ -132,6 +139,9 @@ func run(ctx context.Context, args []string, dsn string) error {
 	o, err := parseOptions(args)
 	if err != nil {
 		return err
+	}
+	if o.command == "webhook" && o.check {
+		return checkWebhook(o.file)
 	}
 	if strings.TrimSpace(dsn) == "" {
 		return errors.New("请通过 SP_DATABASE_URL 指定 PostgreSQL 数据库")
@@ -168,6 +178,8 @@ func run(ctx context.Context, args []string, dsn string) error {
 		return runWithAnalysis(ctx, pool, o)
 	case "integration":
 		return console.Integration(ctx, o.addr, o.cert, o.key, o.ca, console.MachineRoutes(pool))
+	case "webhook":
+		return runWebhook(ctx, pool, o.file, o.once)
 	case "worker":
 		return worker(ctx, pool, o.once)
 	case "configure", "import", "regional-configure", "regional-import", "retention", "analysis-configure", "analysis-preserve":

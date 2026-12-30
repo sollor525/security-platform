@@ -1,0 +1,28 @@
+{
+    "instance_id": "host-detection",
+    "product_version": "nsm-local-1",
+    "domain": "east-prod",
+    "sensor": "nginx-east",
+    "source_epoch": "nsm-export-1",
+    "group": "east",
+    "host_id": "host-17",
+    "installation_id": "install-agent",
+    "boot_id": "01234567-89ab-cdef-0123-456789abcdef",
+    "policy_id": "policy-one",
+    "policy_revision": "34",
+    "rule_id": "4294967295",
+    "rule_revision": "55",
+    "rule_sha256_verified": true,
+    "from_time": "2026-12-20T08:00:00Z",
+    "until_time": "2026-12-20T08:01:00Z",
+    "expires_at": "2027-01-31T00:00:00Z",
+    "page_sha256": "a26ff3646826f41436263f08927d2bd13d30a20a35efe5b850d440e35e06596c",
+    "target": {
+        "asset_producer": "assets-one",
+        "asset_id": "listener-one",
+        "revision": "21",
+        "worker_id": "worker-one",
+        "object_id": "orders-api",
+        "business_id": "shop"
+    }
+}

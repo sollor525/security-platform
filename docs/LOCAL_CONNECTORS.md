@@ -55,7 +55,7 @@ build/platform worker -once
 
 - `database_id` 表示来源库身份，`snapshot` 表示来源冻结快照，`cursor` 和 `next_cursor` 分别表示本页起点和下一位置。第一页起点为空串，末页下一位置为空串。允许原样重交最近一页，拒绝跳页和返回同一快照任一已提交起点的循环。
 - 同库上一快照已读完可从新快照首页开始。未读完且原快照确认过期时，在新快照第一页显式给出 `snapshot_expired=true`，保留旧位置、时间和缺口。旧版非首页断点无法核实完整轨迹时也须重新取快照。
-- 换库前用 `build/platform import close-epoch 文件` 封存旧生产周期。文件只含 `enterprise_id`、`instance_id` 和旧 `source_epoch`。封存后旧件不再接收，回执和历史仍保留。新周期从空位置开始，未结束的旧快照记为 `source_reset` 缺口。
+- 换库前用 `build/platform import close-epoch 文件` 封存旧生产周期。文件只含 `enterprise_id`、`instance_id` 和旧 `source_epoch`。封存后旧件不再接收，回执和历史仍保留。后台核验按首次许可、能力声明和生产周期复查。核验前已变更许可或声明、已封存周期、缺少首次授权记录的待办均保留为 `held`，原因为 `source_inactive`（收件时的许可已无法确认）。后续重新授权不会自动发布这些旧件。新周期从空位置开始，未结束的旧快照记为 `source_reset` 缺口。
 
 ## 核对事件、风险和工单
 
@@ -76,4 +76,4 @@ build/platform import operations examples/operations.json
 - 新建、转交及配置自动立单时，负责人须同时有本域事件读取权 `incidents.read` 和工单办理权 `cases.manage`。实际自动建单时再次核实。样例中的 `reviewer` 可以办理，值班员 `east-user` 可以接收本域通知，不能担任工单负责人。由当前负责人填写调查、运行实例或交易复测依据，切换至 `approver` 以 `cases.review` 独立复核。操作历史分别显示办理人提交的依据和复核人独立核实的依据。延期和风险接受须经批准才生效。关闭工单不改变风险判断或设备状态。
 - `POST /api/v1/operations` 接受单个办理请求。每次提交带 `domain`、`request_id`、`action` 和 `reason`。修改现有对象须带当前 `revision`。同人、同域、同请求号和同参数重试返回当前结果，改文或旧修订冲突返回 409。抑制只作用于通知。拆分、合并和重开保留记录，关闭后收到新事实会提示复核。
 - `build/platform worker -once` 每轮至多核验 32 件产品资料并办理 32 项到期通知。不带 `-once` 时持续处理。每项目标独立重验接收权限并留存尝试结果。样例 `desk` 正常，`backup` 暂停，60 秒后可再试一次。目标模式 `ok` 表示替身接收，`down` 按设定间隔有限重试，`unknown` 停止重投等待回查，`off` 停用。重试上限含首次共 1～5 次，间隔 1～86400 秒。
-- 对账时在受信导入文件的 `callbacks` 数组给出回执号 `id`、通知号 `delivery_id`、原目标 `target_id`、工单 `case_id` 和原修订 `revision`。相同回执重复确认不改变工单。仅本地替身接受回执，未实现真实邮件、消息系统或外部工单连接。策略审批与逐目标结果见[独立离线演练](REHEARSAL.md)。
+- 对账时在受信导入文件的 `callbacks` 数组给出回执号 `id`、通知号 `delivery_id`、原目标 `target_id`、工单 `case_id` 和原修订 `revision`。相同回执重复确认不改变工单。本地替身使用上述回执。网络目标用[双向证书 HTTPS 通知](WEBHOOK.md)，须单独核准地址和启动投递程序。邮件和外部工单系统需另行对接。策略审批与逐目标结果见[独立离线演练](REHEARSAL.md)。

@@ -136,6 +136,7 @@ interface TransactionStats {
     transactions: number         // 来源事务总行数。
     retries: number              // 原件重投。
     calls: number                // 按本版口径计数的独立调用。
+    confirmed_calls: number      // 其中在本版本经多个观察点确认的独立调用。
     unmatched: number            // 未能确认归属的来源事务。
     candidates: number           // 关联待核实的来源事务，可能同时未归属。
     requests: number             // 主观察点可信请求。
@@ -213,6 +214,7 @@ export interface InputStatus {
     source: string // 已授权的产品实例。
     sensor: string // 本次允许查看的观察点。
     category: 'transaction.observed' | 'alert.observed' | 'mapping.observed' // 事务、告警或映射。
+    product: string // 当前许可登记的产品种类。
     product_version: string // 当前获准产品版本。
     agreed: boolean // 是否已按本次设置协商，不能说明实时在线。
     last_received_at: string | null // 仍可核对的原件中最晚的首次接收时间，无记录时为空。
@@ -311,9 +313,11 @@ export function preciseTime(time: string | null) {
     return localTime(time) + (time.match(/\.\d+/)?.[0] ?? '')
 }
 
-// 时长和字节数可以为零。未知时保留空缺，不向业务人员暗示零耗时或零流量。
-export function amount(value: number | null, unit: string) {
-    return value == null ? '未知' : value.toLocaleString('zh-CN', { maximumSignificantDigits: 10 }) + ' ' + unit
+// 时长和字节数可以为零，未知时不显示数字。汇总可将单位单独排版，保留与明细相同的数值精度。
+export function amount(value: number | null, unit?: string) {
+    if (value == null) return '未知'
+    const number = value.toLocaleString('zh-CN', { maximumSignificantDigits: 10 })
+    return unit ? number + ' ' + unit : number
 }
 
 // 仅对固定枚举翻译，服务、原生号、来源和接口模板始终保留实际名称。
@@ -324,7 +328,7 @@ const names: Record<string, string> = {
     connection: '连接映射', request: '请求映射', listener: '监听线索',
     single_observation: '仅有单点观察，未确认跨产品关系', connection_only: '仅核实连接，无法确认同一请求',
     listener_only: '仅核实监听，不能证明处理了请求', time_reversed: '响应早于请求，时间不可比较',
-    source_conflict: '同源资料存在冲突', attempt_verified: '已核实同一次调用的尝试标识',
+    source_conflict: '同源资料存在冲突', attempt_verified: '已核实同次调用的尝试号',
     request_mapping: '已核实两端逐请求映射', candidate_limit: '候选数量超限，需进一步核实',
     attempt_conflict: '尝试编号不一致', request_conflict: '两端请求信息不一致',
     ambiguous_point: '同一观察点存在多笔候选', missing_context: '缺少可核实的时间或方向',

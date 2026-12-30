@@ -1,0 +1,8 @@
+{
+    "name": "sp-oidc-test",
+    "private": true,
+    "version": "0.0.0",
+    "dependencies": {
+        "oidc-provider": "9.16.4"
+    }
+}

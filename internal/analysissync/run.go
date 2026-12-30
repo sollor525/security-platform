@@ -22,11 +22,14 @@ var name = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$") // 与管理
 func Validate(cfg Config) error {
 	d := cfg.Declaration
 	invalid := errors.New("请检查本机同步声明、观察范围、截止、分页上限和断点目录")
-	if d.SchemaVersion != "2.0" || d.Mode != "read_only" || d.PolicyRevision < 1 || (d.Product != "ndr-ng" && d.Product != "nta") ||
+	if d.SchemaVersion != "2.0" || d.Mode != "read_only" || d.PolicyRevision < 1 || (d.Product != "ndr-ng" && d.Product != "nta" && d.Product != "nsm") ||
 		len(d.Categories) < 1 || len(d.Categories) > 2 || len(cfg.Source) == 0 || len(cfg.Source) > 64<<10 ||
 		cfg.IntervalSeconds < 1 || cfg.IntervalSeconds > 86400 || cfg.MaxPages < 1 || cfg.MaxPages > 1000 || cfg.StateDir == "" ||
 		cfg.ValidUntil.Location() != time.UTC || !time.Now().Before(cfg.ValidUntil) || cfg.ValidUntil.Year() > 2099 {
 		return invalid
+	}
+	if d.Product == "nsm" && (cfg.MaxPages != 1 || !slices.Equal(d.Categories, []string{"alert.observed"})) {
+		return errors.New("NSM 只允许单页告警交付")
 	}
 	for _, id := range []string{d.InstanceID, d.ProductVersion, d.Sensor, d.Domain, cfg.SourceEpoch} {
 		if !name.MatchString(id) || !analytics.ValidAlias(id) {
@@ -45,6 +48,9 @@ func Validate(cfg Config) error {
 func Run(ctx context.Context, cfg Config, src Source, once bool, report func(Status) error) (err error) {
 	if err := Validate(cfg); err != nil {
 		return err
+	}
+	if cfg.Declaration.Product == "nsm" && !once {
+		return errors.New("NSM 不能连续同步，请按本次许可单独交付")
 	}
 	if src == nil || report == nil {
 		return errors.New("缺少来源或本机进度输出")

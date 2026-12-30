@@ -29,6 +29,12 @@ const reports = computed(() => {
 
 // 仅展示约定代码的含义，保持覆盖限制与错误状态分开，不输出来源输入的任意文字。
 const reasons: Record<string, string> = {
+    nsm_rule_only: '只检查获准的单条规则和服务进程',
+    nsm_detection_excluded: '本次授权下有记录因时间或归属不符被排除，详情请在 NSM 核对',
+    nsm_binding_unavailable: '等待可核实的当前主机库存和服务声明',
+    nsm_approved_page_only: '仅核对获批的一页，不能代表全部主机告警',
+    nsm_time_unknown: '部分主机检测缺少可信发生时间',
+    nsm_target_unknown: '部分主机检测没有可核实的服务归属',
     nta_retained_history_only: '仅含仍保留的历史',
     nta_clues_only: '缺少原生告警号，仅作线索',
     nta_rule_not_approved: '已跳过未获准的规则',
@@ -44,6 +50,7 @@ const reasons: Record<string, string> = {
     ndr_alert_unknown: '告警覆盖范围未知',
     ndr_alert_retention_limited: '告警只覆盖部分保留时段',
     ndr_non_http_signature: '已跳过非 HTTP 签名',
+    ndr_target_unverified: '部分告警未能核实目标归属',
     page_limit: '已到单轮页数上限',
     sync_paused: '检查来源、授权和本机断点后再继续',
 }
@@ -61,10 +68,11 @@ const reasons: Record<string, string> = {
             <article v-for="{ point, status } in reports" :key="point">
                 <header>
                     <strong>{{ point }}</strong>
-                    <span :class="{ paused: !status.done }">{{ status.done ? '本轮已读完' : status.gaps.includes('sync_paused') ? '读取暂停' : '还有下一页' }}</span>
+                    <span :class="{ paused: !status.done }">{{ status.done ? '本轮已读完' : status.gaps.includes('sync_paused') ? '读取暂停' : status.gaps.includes('nsm_rule_only') ? '继续核对' : '还有下一页' }}</span>
                     <small>上报于 {{ preciseTime(status.received_at) }}</small>
                 </header>
-                <p>读完 {{ status.pages }} 页 · 取得回执 {{ status.stored }} 件 · 排除重复 {{ status.known }} 件 · 本页待确认 {{ status.pending }} 件</p>
+                <p v-if="status.gaps.includes('nsm_rule_only')">NSM 持续交付 · 本轮取得回执 {{ status.stored }} 件</p>
+                <p v-else>读完 {{ status.pages }} 页 · 取得回执 {{ status.stored }} 件 · 排除重复 {{ status.known }} 件 · 本页待确认 {{ status.pending }} 件</p>
                 <p v-if="status.gaps.length" class="reason">{{ status.gaps.map(gap => reasons[gap] || '来源覆盖范围待核实').join('，') }}</p>
             </article>
         </section>
@@ -77,7 +85,8 @@ const reasons: Record<string, string> = {
                     <tr v-for="item in rows" :key="item.source + '/' + item.sensor + '/' + item.category">
                         <td>
                             <strong>{{ item.source }} / {{ item.sensor }}</strong>
-                            <small>当前批准版本 {{ item.product_version }}</small>
+                            <small>{{ item.product.toUpperCase() }} · 当前批准版本 {{ item.product_version }}</small>
+                            <small v-if="item.product === 'nsm' && item.category === 'alert.observed' && !item.sync">暂无同步报告，请在 NSM 核对出口状态。</small>
                         </td>
                         <td data-label="资料类别">{{ categories[item.category] }}</td>
                         <td data-label="当前修订">{{ item.agreed ? '已协商' : '未协商' }}</td>
@@ -88,7 +97,7 @@ const reasons: Record<string, string> = {
                 </tbody>
             </table>
         </div>
-        <p class="caption">在线原件按观察点统计仍可核对的历史交付，含修订与撤回，也可能来自旧规则或其他产品版本。最近接收取这些原件中最晚的首次接收时间，重投不刷新。协商状态只针对当前修订，无法据此判断来源是否在线。</p>
+        <p class="caption">在线原件按观察点统计仍可核对的历史交付，含修订与撤回，也可能来自旧规则或其他产品版本。最近接收取这些原件中最晚的首次接收时间，重投不刷新。协商和同步报告只对应当时的许可和检查范围，无法据此判断来源当前是否在线。</p>
     </section>
 </template>
 

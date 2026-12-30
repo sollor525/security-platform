@@ -44,13 +44,13 @@ def check_trial(archive, contract=False, analysis=False):
         if contract:
             scripts.append("contract.py")
         if analysis:
-            scripts.extend(["analysis_check.py", "analysis_instance.py", "analysis_sync_check.py"])
+            scripts.extend(["analysis_check.py", "analysis_instance.py", "analysis_sync_check.py", "analysis_listeners.py"])
         for name in scripts:
             shutil.copyfile(package.ROOT / "scripts" / name, root / "scripts" / name)
         option = "--contract" if contract else "--business"
         command = [sys.executable, "-B", "scripts/smoke.py", option]
         # 发行包只用合成来源验收，外部产品的隔离联验在源码工作树中单独执行。
-        env = {k: v for k, v in os.environ.items() if k not in ("SP_TEST_NDR_BIN", "SP_TEST_NTA_BIN")}
+        env = {k: v for k, v in os.environ.items() if k not in ("SP_TEST_NDR_BIN", "SP_TEST_NTA_BIN", "SP_TEST_NSM_BIN")}
         if analysis:
             command.append("--analysis")
             # 数据库测试程序由准备机提供，不能从试用包内部取可执行服务器文件。

@@ -60,21 +60,22 @@ func negotiate(ctx context.Context, tx pgx.Tx, s access.Source, raw []byte) (agr
 	return answer, err
 }
 
-// checkDomain 只认最新的能力声明和当前许可，绝不沿用旧授权修订中的域。
-func checkDomain(ctx context.Context, tx pgx.Tx, s access.Source, domain string) error {
+// checkDomain 返回允许该域的最新能力声明号。许可不符时拒绝，不得用后来补办的许可追认旧件。
+func checkDomain(ctx context.Context, tx pgx.Tx, s access.Source, domain string) (string, error) {
 	if s.Kind != "product" || s.State != "active" || !slices.Contains(s.Domains, domain) {
-		return access.ErrForbidden
+		return "", access.ErrForbidden
 	}
 	var approved bool
+	var revision string
 	err := tx.QueryRow(ctx, `
-        SELECT access_revision=$3 AND $4=ANY(domains)
-        FROM security_platform.connector_capabilities
+        SELECT c.revision::text, access_revision=$3 AND $4=ANY(domains)
+        FROM security_platform.connector_capabilities c
         WHERE enterprise_id=$1 AND instance_id=$2
-        ORDER BY revision DESC, access_revision DESC LIMIT 1`, s.EnterpriseID, s.ID, s.Revision, domain).Scan(&approved)
+        ORDER BY c.revision DESC, c.access_revision DESC LIMIT 1`, s.EnterpriseID, s.ID, s.Revision, domain).Scan(&revision, &approved)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && !approved {
-		return access.ErrForbidden
+		return "", access.ErrForbidden
 	}
-	return err
+	return revision, err
 }
 
 // epochClosed 在来源锁下判断生产周期是否已经封存。未知生产周期由当前来源声明。
@@ -90,7 +91,8 @@ func accept(ctx context.Context, tx pgx.Tx, s access.Source, e event, raw []byte
 	if e.InstanceID != s.ID || e.Product != s.Product {
 		return receipt{}, false, access.ErrForbidden
 	}
-	if err := checkDomain(ctx, tx, s, e.Domain); err != nil {
+	revision, err := checkDomain(ctx, tx, s, e.Domain)
+	if err != nil {
 		return receipt{}, false, err
 	}
 	closed, err := epochClosed(ctx, tx, s, e.SourceEpoch)
@@ -146,9 +148,9 @@ func accept(ctx context.Context, tx pgx.Tx, s access.Source, e event, raw []byte
         WITH accepted AS (
             INSERT INTO security_platform.connector_events
                 (enterprise_id, instance_id, source_epoch, event_id, domain_id, original, digest, source_ref,
-                native_id, parent_id, native_revision, observed_at, received_at, replay_until)
+                native_id, parent_id, native_revision, observed_at, received_at, replay_until, access_revision, capability_revision)
             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,statement_timestamp(),
-                statement_timestamp()+make_interval(secs=>$13::integer))
+                statement_timestamp()+make_interval(secs=>$13::integer),$14,$15::text::numeric)
             RETURNING receipt_id, received_at
         ), queued AS (
             INSERT INTO security_platform.connector_jobs (receipt_id)
@@ -156,7 +158,7 @@ func accept(ctx context.Context, tx pgx.Tx, s access.Source, e event, raw []byte
         )
         SELECT receipt_id, received_at FROM accepted JOIN queued USING (receipt_id)`,
 		s.EnterpriseID, s.ID, e.SourceEpoch, e.EventID, e.Domain, raw, digest[:], e.SourceRef,
-		e.Asset.NativeID, e.Asset.ParentID, e.Asset.Revision, e.ObservedAt, s.ReplaySeconds).
+		e.Asset.NativeID, e.Asset.ParentID, e.Asset.Revision, e.ObservedAt, s.ReplaySeconds, s.Revision, revision).
 		Scan(&r.ReceiptID, &r.ReceivedAt)
 	if err != nil {
 		return receipt{}, false, err

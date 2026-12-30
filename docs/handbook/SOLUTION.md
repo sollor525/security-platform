@@ -2,7 +2,7 @@
 
 本方案供企业架构师和交付负责人选择部署范围。独立管理部署可先建档、查看拓扑、调查本地告警和办理工单。需要回答“同一请求在哪些产品被观察、为何变慢、有多少独立告警”时，采用企业分析部署，把多平台事务关联、ClickHouse 事务分析和告警分析一并纳入交付。智能助手和跨产品控制都不作为前提。
 
-**当前范围**　[本机开发版](../DEVELOPMENT.md)用 PostgreSQL 保存受理依据与人工处置，用 [ClickHouse](../ANALYSIS.md) 查询单域事务和告警。已用多份合成来源验证同次调用、迟到补件和逐条核对[本地事件](../LOCAL_CONNECTORS.md#核对事件风险和工单)。NSM 与统一平台的独立程序只在隔离环境交付过合成监听。[需求 25～29](REQUIREMENTS.md#需求-25-多平台证据接入)的目标范围仍须按[接入矩阵](CAPABILITIES.md)逐产品签收，参见[验证记录](../ANALYSIS_VALIDATION.md)。
+**当前范围**　[本机开发版](../DEVELOPMENT.md)用 PostgreSQL 保存受理依据与人工处置，用 [ClickHouse](../ANALYSIS.md) 查询单域事务和告警。已用多份合成来源验证同次调用、迟到补件和逐条核对[本地事件](../LOCAL_CONNECTORS.md#核对事件风险和工单)。[本机程序联验](../SITE_VALIDATION.md)涵盖 NSM 持续告警和订单网关与服务端的双端事务。两侧缺少共同请求号时仅保留相关线索。[需求 25～29](REQUIREMENTS.md#需求-25-多平台证据接入)的目标范围仍须按[接入矩阵](CAPABILITIES.md)逐产品签收，参见[验证记录](../ANALYSIS_VALIDATION.md)。
 
 ## 系统边界
 

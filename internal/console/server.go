@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sollor525/security-platform/internal/analysis"
 	"github.com/sollor525/security-platform/internal/control"
+	"github.com/sollor525/security-platform/internal/identity"
 	"github.com/sollor525/security-platform/internal/storage"
 )
 
@@ -80,8 +81,15 @@ func respond(w http.ResponseWriter, code int, mime string, body []byte) {
 	}
 }
 
-// Serve 启动人员管理入口。页面加载失败不监听，数据库故障仍可访问状态页。
-func Serve(ctx context.Context, addr netip.AddrPort, web string, pool *pgxpool.Pool, reader analysis.Reader) error {
+// Serve 启动人员入口。身份配置、回调地址或页面有误时不监听，数据库故障时仍可访问状态页。
+func Serve(ctx context.Context, addr netip.AddrPort, web, identityFile string, pool *pgxpool.Pool, reader analysis.Reader) error {
+	provider, err := identity.Load(identityFile)
+	if err != nil {
+		return err
+	}
+	if provider != nil && (addr.Port() == 0 || provider.Origin() != "http://"+addr.String()) {
+		return errors.New("企业身份配置中的访问地址须与人员入口的固定回环地址和端口完全一致")
+	}
 	routes, err := handler(web, func(ctx context.Context) error {
 		if err := storage.Check(ctx, pool); err != nil {
 			return err
@@ -91,7 +99,7 @@ func Serve(ctx context.Context, addr netip.AddrPort, web string, pool *pgxpool.P
 	if err != nil {
 		return err
 	}
-	routes.Handle("/api/v1/", management(ctx, pool, reader))
+	routes.Handle("/api/v1/", management(ctx, pool, reader, provider))
 	return listen(ctx, addr, routes, nil)
 }
 
@@ -136,6 +144,8 @@ func listen(ctx context.Context, addr netip.AddrPort, routes http.Handler, confi
 		log.Printf("产品接入入口 https://%s", listener.Addr())
 		return runServer(ctx, srv, listenerTLS)
 	}
+	// 目录和单点登录的十二秒包含远端核验与本机事务，另为读取请求和写回会话留出时间。
+	srv.WriteTimeout = 18 * time.Second
 	log.Printf("本机管理入口 http://%s", listener.Addr())
 	return runServer(ctx, srv, listener)
 }

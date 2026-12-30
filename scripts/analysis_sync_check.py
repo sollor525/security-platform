@@ -15,7 +15,7 @@ import time
 from urllib.parse import parse_qs, urlsplit
 
 from acceptance import ROOT, certificates, require, run
-from analysis_check import FIXTURES, current_segments, declaration, fixture, negotiate, postgres, progress, read, submit, write
+from analysis_check import DOMAIN, FIXTURES, current_segments, declaration, fixture, negotiate, postgres, progress, read, submit, write
 
 
 STREAM = "0123456789abcdef0123456789abcdef"
@@ -105,7 +105,7 @@ def example_endpoint(work, product):
                 self.send_error(403)
                 return
             result = fixture("ndr-ng/alerts")
-            result["items"][0]["ts_ns"] = str(timestamp)
+            result["items"][0].update(ts_ns=str(timestamp), dst_ip="2001:db8::42", dst_port=443)
             result["as_of_ns"] = str(time.time_ns())
             self.respond(result)
 
@@ -136,25 +136,35 @@ def utc_offset(seconds):
     return (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat().replace("+00:00", "Z")
 
 
-def once(path, success=True):
+def once(path, success=True, *, data=b""):
     """以独立进程执行一次同步，避免测试代码复用进程内游标或管理票据。"""
     result = subprocess.run([ROOT / "build/analysis-adapter", "sync", "-config", path, "-once"], cwd=ROOT,
-                            env={"PATH": os.environ["PATH"]}, capture_output=True, timeout=45)
+                            env={"PATH": os.environ["PATH"]}, input=data, capture_output=True, timeout=45)
     require((result.returncode == 0) == success, "同步命令退出状态异常 " + result.stderr.decode(errors="replace")[:300])
     status = json.loads(result.stdout)
     require(status["done"] == success and not status["pending"], "进度错误或留下了未知的待发送件")
     return status
 
 
-def run_source(env, work, port, policy, grant, east, worker, writer, record, label, contract):
+def destination(work, port, name):
+    """产品实例只能使用本轮单独签发的客户端证书和服务信任链。"""
+    return dict(address=f"127.0.0.1:{port}", ca_file=str(work / "ca.pem"),
+                cert_file=str(work / (name + ".pem")), key_file=str(work / (name + ".key")))
+
+
+def run_source(env, work, port, policy, grant, east, worker, writer, record, label, contract, affected=None):
     """验证真实平台收件、重复运行、管理端状态、缺口以及分析明细逐项一致。"""
     source, epoch, expected, *options = record
     name = grant["source"]
+    if grant["product"] == "ndr-ng":
+        # 地址和端口仅用于本地核对，来源往平台交付的只是明确批准的台账别名。
+        source["targets"] = [dict(signature_id="ndr:DEMO_ORDER", release="7", address="2001:db8::42", port=443,
+                                  transport="tls", object_id="orders-api", business_id="shop", direction="in",
+                                  valid_from=utc_offset(-3600), valid_until=utc_offset(3600))]
     cfg = fixture("ndr-ng/sync")
     cfg.update(declaration=declaration(policy, grant), source_epoch=epoch, source=source, valid_until=utc_offset(3600),
                state_dir=str(work / ("sync-state-" + label)),
-               destination=dict(address=f"127.0.0.1:{port}", ca_file=str(work / "ca.pem"),
-                                cert_file=str(work / (name + ".pem")), key_file=str(work / (name + ".key"))))
+               destination=destination(work, port, name))
     path = write(work, "sync-" + label + ".json", cfg)
     prior, _, size = current_segments(env)
     first = once(path)
@@ -187,7 +197,10 @@ def run_source(env, work, port, policy, grant, east, worker, writer, record, lab
         require(once(path)["stored"] == 0, "缺口重试后错误地越过原确认位置")
     run(writer, *worker)
     ids, rebuilt, total = current_segments(env)
-    require(prior < ids and rebuilt == expected and total == size + expected, "独立来源触发无关重算或重复入库")
+    # 两个 NDR-NG 样本对应同一服务、业务和方向，成案时间窗必须重算整个先到片，且只能动这一片。
+    touched, extra = affected or (set(), 0)
+    require(prior - ids == touched and len(ids - prior) == 1 and rebuilt == expected + extra and total == size + expected,
+            f"重算范围不符，替换 {len(prior - ids)} 片，新增 {len(ids - prior)} 片，重算 {rebuilt} 件，净增 {total - size} 件")
     view = read(east, clock="received", source=name, sensor=grant["sensor"], limit=100)
     require(view["status"] == "ready" and view["pending"] == 0, "同步事件尚未完整发布")
     data = view["result"]
@@ -201,13 +214,16 @@ def run_source(env, work, port, policy, grant, east, worker, writer, record, lab
         require(tx and alerts and sum(len(row["origins"]) for row in tx + alerts) == expected
                 and any(a["transaction_id"] == r["native_id"] for r in tx for a in alerts),
                 "NDR-NG 未按原生身份交付事务和对应签名告警")
+        require(all(a["object_id"] == "orders-api" and a["business_id"] == "shop" and a["direction"] == "in"
+                    and not a["gap"] and a["call_id"] for a in alerts), "签名目标未映射到获准台账对象或同源事务")
     require(postgres(env, """SELECT count(*) FROM security_platform.analysis_events
-        WHERE convert_from(original,'UTF8') ~ '(nta|ndr)-synthetic-only'""") == "0",
+        WHERE convert_from(original,'UTF8') ~ '(nta|ndr)-synthetic-only|2001:db8::42'""") == "0",
             "产品管理页中的非许可字段进入平台")
     require(not any(marker in file.read_bytes() for file in Path(cfg["state_dir"]).iterdir()
-                    for marker in (b"nta-synthetic-only", b"ndr-synthetic-only")),
+                    for marker in (b"nta-synthetic-only", b"ndr-synthetic-only", b"2001:db8::42")),
             "本机断点保留了产品原始页内容")
     print(f"通过 {label} 本机 HTTPS 读取、重启断点、双向证书回执、进度和增量分析，确认 {expected} 件", flush=True)
+    return (view["version"], alerts[0]["id"]), (ids - prior, expected)
 
 
 def check_offline(clients, east, worker, writer, grant, rule, revision, count):
@@ -237,27 +253,100 @@ def check_offline(clients, east, worker, writer, grant, rule, revision, count):
     print(f"通过 {product} 脱敏页转换、双向证书交付、重复回执、{count} 条独立告警和未成案核对", flush=True)
 
 
-def check_sync(env, work, port, policy, clients, east, worker, writer, contract):
+def detection_grant():
+    """给离线核对后的合成检测单独申请观察点，不复用监听证书。"""
+    return dict(source="host-detection", sensor="nginx-east", product="nsm", product_version="nsm-local-1",
+                categories=["alert.observed"])
+
+
+def preview_joint(env, work, port, policy, clients, east, worker, writer):
+    """交互试用只启动合成接口，用户环境中的产品路径绝不能改变试用范围。"""
+    from analysis_listeners import receive_listener, bind_listener, check_detections
+    policy["rule"]["revision"] += 1
+    policy["grants"].append(detection_grant())
+    run(env, "analysis-configure", "-file", write(work, "policy.json", policy))
+    negotiate(clients, policy)
+    run(writer, *worker)
+    listener, page = receive_listener(env, work, port, east)
+    with example_endpoint(work, "ndr-ng") as record:
+        run_source(env, work, port, policy, policy["grants"][0], east, worker, writer, record, "ndr-ng-example", None)
+    bind_listener(env, work, policy, listener, east)
+    check_detections(work, port, policy, clients, east, worker, writer, page)
+
+
+def withdraw_example(clients, east, worker, writer, example_epoch, actual_epoch):
+    """只撤回模拟接口的同号告警，确认两个独立产品仍可成案，且原版本未被重写。"""
+    filters = dict(clock="received", object="orders-api")
+    old = read(east, **filters)
+    rows = old["result"]["alerts"]
+    sample, = [row for row in rows if row["source"] == "net-a" and row["epoch"] == example_epoch]
+    actual = [row for row in rows if row["source"] == "net-a" and row["epoch"] == actual_epoch]
+    stats = old["result"]["alert_stats"]
+    require(len(rows) == 4 and len(actual) == 2 and sample["native_id"] in {row["native_id"] for row in actual}
+            and (stats["findings"], stats["calls"], stats["incidents"]) == (4, 3, 1),
+            "未覆盖不同生产周期出现同一原生告警号的场景")
+
+    # 模拟来源发出更高修订，经过正常的平台回执、写入和发布流程，不直接删除测试数据。
+    event = dict(schema_version="2.0", product="ndr-ng", domain=DOMAIN, instance_id=sample["source"],
+                 sensor=sample["sensor"], source_epoch=example_epoch, event_id="withdraw-example-alert",
+                 source_ref="withdraw-example-alert", category="alert.observed",
+                 alert=dict(native_id=sample["native_id"], channel="api", revision=2, withdrawn=True))
+    receipt = submit(clients, event)
+    require(progress(clients, receipt) == "verified", "撤回原件在发布前的回执不符")
+    run(writer, *worker)
+    latest = read(east, **filters)
+    data = latest["result"]
+    stats = data["alert_stats"]
+    host, = [row for row in data["alerts"] if row["source"] == "host-detection"]
+    network = [row for row in data["alerts"] if row["source"] == "net-a"]
+
+    # 新版事件号可以随证据变化。逐项核对原生告警和同源事务，主机命中不得借用网络调用。
+    require(latest["version"] != old["version"] and progress(clients, receipt) == "withdrawn"
+            and (stats["findings"], stats["calls"], stats["incidents"]) == (3, 2, 1)
+            and len(data["alerts"]) == 3 and host["incident_id"] and not host["call_id"] and not host["transaction_id"]
+            and all(row["call_id"] and row["incident_id"] == host["incident_id"] for row in network)
+            and {(row["epoch"], row["native_id"], row["transaction_id"]) for row in network}
+            == {(row["epoch"], row["native_id"], row["transaction_id"]) for row in actual},
+            "撤回模拟告警后跨周期误删、告警成案或调用归属不符")
+    require(read(east, version=old["version"], **filters)["result"] == old["result"], "撤回改变了原版分析结果")
+    print("通过撤回模拟告警、同号隔离和旧版复查，剩余 3 条独立告警、2 次网络调用、1 件事件", flush=True)
+
+
+def check_sync(env, work, port, policy, clients, east, reviewer, worker, writer, contract):
     """默认执行两种合成 HTTPS 接口。显式提供产品路径时，另用隔离的正式程序核对本次合成库。"""
     policy["rule"]["revision"] += 1
     nta = dict(source="net-b", sensor="stream-b", product="nta", product_version="sample-1", categories=["alert.observed"])
     gateway = dict(source="edge-gw", sensor="gateway-a", product="vpp-segw", product_version="sample-1",
                    categories=["alert.observed"])
     ips = dict(source="ips-east", sensor="ips-a", product="vpp-ips", product_version="sample-1", categories=["alert.observed"])
-    policy["grants"].extend([nta, gateway, ips])
+    policy["grants"].extend([nta, gateway, ips, detection_grant()])
     run(env, "analysis-configure", "-file", write(work, "policy.json", policy))
     negotiate(clients, policy)
     check_offline(clients, east, worker, writer, gateway, "segw-7301", "17", 2)
     check_offline(clients, east, worker, writer, ips, "ips-1-910001", "3", 1)
+    from analysis_listeners import receive_listener, check_listeners, check_detections
+    listener, page = receive_listener(env, work, port, east, real=bool(os.environ.get("SP_TEST_NSM_BIN")))
     ndr = policy["grants"][0]
     for grant in (ndr, nta):
         with example_endpoint(work, grant["product"]) as record:
-            run_source(env, work, port, policy, grant, east, worker, writer, record, grant["product"] + "-example", contract)
+            alert, addition = run_source(env, work, port, policy, grant, east, worker, writer, record,
+                                         grant["product"] + "-example", contract)
+            if grant is ndr:
+                ndr_piece = addition
+                example_epoch = record[1]
+                query = check_listeners(env, work, policy, east, reviewer, alert, listener, bind=True)
     if os.environ.get("SP_TEST_NTA_BIN"):
         from nta_check import nta_endpoint
         with nta_endpoint(work) as record:
             run_source(env, work, port, policy, nta, east, worker, writer, record, "NTA", contract)
+    actual_epoch = None
     if os.environ.get("SP_TEST_NDR_BIN"):
         from ndr_check import ndr_endpoint
         with ndr_endpoint(work) as record:
-            run_source(env, work, port, policy, ndr, east, worker, writer, record, "NDR-NG", contract)
+            actual_epoch = record[1]
+            alert, _ = run_source(env, work, port, policy, ndr, east, worker, writer, record, "NDR-NG", contract, ndr_piece)
+            query = check_listeners(env, work, policy, east, reviewer, alert, listener, bind=False)
+    receipt = check_detections(work, port, policy, clients, east, worker, writer, page)
+    if actual_epoch:
+        withdraw_example(clients, east, worker, writer, example_epoch, actual_epoch)
+    return query, receipt

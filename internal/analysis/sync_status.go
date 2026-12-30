@@ -41,6 +41,8 @@ func AllowsSyncGap(product string, categories []string, code string) bool {
 	switch code {
 	case "page_limit", "sync_paused":
 		return true
+	case "nsm_approved_page_only", "nsm_time_unknown", "nsm_target_unknown", "nsm_rule_only", "nsm_detection_excluded", "nsm_binding_unavailable":
+		return product == "nsm" && slices.Equal(categories, []string{alerts})
 	case "nta_retained_history_only", "nta_clues_only", "nta_rule_not_approved", "nta_time_unknown":
 		return product == "nta" && slices.Contains(categories, alerts)
 	case "ndr_indirect_observation":
@@ -48,7 +50,7 @@ func AllowsSyncGap(product string, categories []string, code string) bool {
 	case "ndr_transaction_coverage_unknown", "ndr_transport_not_approved", "ndr_transaction_conflict", "ndr_response_status_unsupported":
 		return product == "ndr-ng" && slices.Contains(categories, transactions)
 	case "ndr_snapshot_expired", "ndr_snapshot_changed", "ndr_snapshot_reopened", "ndr_alert_unknown",
-		"ndr_alert_retention_limited", "ndr_non_http_signature":
+		"ndr_alert_retention_limited", "ndr_non_http_signature", "ndr_target_unverified":
 		return product == "ndr-ng" && slices.Contains(categories, alerts)
 	}
 	return false
@@ -67,6 +69,30 @@ func (r SyncProgress) validProgress(product string, categories []string) bool {
 		}
 	}
 	paused, limited := slices.Contains(r.Gaps, "sync_paused"), slices.Contains(r.Gaps, "page_limit")
+	if product == "nsm" {
+		count := r.Stored + r.Known + r.Pending
+		if slices.Contains(r.Gaps, "nsm_rule_only") {
+			// 原生程序一轮至多选一件。只有范围内暂时没有新命中才报读完，缺少当前服务依据时明确暂停。
+			unavailable := slices.Contains(r.Gaps, "nsm_binding_unavailable")
+			if limited || count > 1 || r.Known != 0 || r.Pending != 0 ||
+				slices.Contains(r.Gaps, "nsm_approved_page_only") || slices.Contains(r.Gaps, "nsm_time_unknown") ||
+				slices.Contains(r.Gaps, "nsm_target_unknown") || paused != unavailable {
+				return false
+			}
+			if paused {
+				return !r.Done && r.Pages == 0 && count == 0
+			}
+			return r.Pages == 1 && (r.Done && count == 0 || !r.Done && (count == 1 || slices.Contains(r.Gaps, "nsm_detection_excluded")))
+		}
+		// 人工批准页已取得任何行就须说明边界。首次读取前暂停则没有行。
+		if slices.Contains(r.Gaps, "nsm_detection_excluded") || slices.Contains(r.Gaps, "nsm_binding_unavailable") {
+			return false
+		}
+		if limited || count > 100 || count > 0 && !slices.Contains(r.Gaps, "nsm_approved_page_only") ||
+			paused && r.Pages != 0 || !paused && (r.Pages != 1 || count == 0) {
+			return false
+		}
+	}
 	// 单页最多 200 件。只有中途暂停才可能在完整页之外多出部分当前页。
 	pages := r.Pages
 	if paused {
@@ -95,7 +121,7 @@ func parseSyncReport(raw []byte) (SyncReport, error) {
 		fields["known"] == nil || fields["pending"] == nil || fields["done"] == nil {
 		return SyncReport{}, access.ErrInvalid
 	}
-	if r.Product != "ndr-ng" && r.Product != "nta" || r.Product == "nta" && !slices.Equal(r.Categories, []string{alerts}) {
+	if r.Product != "ndr-ng" && ((r.Product != "nta" && r.Product != "nsm") || !slices.Equal(r.Categories, []string{alerts})) {
 		return SyncReport{}, access.ErrForbidden
 	}
 	for i, cat := range r.Categories {

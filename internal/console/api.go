@@ -24,6 +24,7 @@ import (
 	"github.com/sollor525/security-platform/internal/analysis"
 	"github.com/sollor525/security-platform/internal/analysisdb"
 	"github.com/sollor525/security-platform/internal/connectors"
+	"github.com/sollor525/security-platform/internal/identity"
 	"github.com/sollor525/security-platform/internal/inventory"
 	"github.com/sollor525/security-platform/internal/operations"
 	"github.com/sollor525/security-platform/internal/strictjson"
@@ -44,22 +45,24 @@ type request struct {
 // action 在授权范围内生成 JSON 响应。返回错误时不发送任何部分结果。
 type action func(request) (any, error)
 
-// api 持有当前管理入口的连接池引用、路由及资源限额，不保存业务资料或明文登录材料。
+// api 持有管理入口和资源限额，只短暂保存单点登录的随机校验材料，不保存口令或身份令牌。
 type api struct {
-	analysisSlots chan struct{}  // 分析与运营联查合计最多两个并行请求，为其他管理操作留出连接。
-	wholeExport   chan struct{}  // 其中至多一个整份导出，避免批量下载占满交互查询名额。
-	pool          *pgxpool.Pool  // 生命周期由主进程管理。
-	mux           *http.ServeMux // 只装载人员管理入口。
-	logins        chan struct{}  // 同时计算口令的数量上限。
-	subscribers   chan struct{}  // 每个管理进程的活动订阅上限。
-	mu            sync.Mutex     // 保护本机登录限速计数。
-	window        time.Time      // 当前一分钟窗口的起点。
-	attempts      int            // 本窗口已受理的尝试数。
+	provider      *identity.Provider   // 启动时核实的只读配置，未启用企业身份时为 nil。
+	challenges    map[string]challenge // 仅当前进程有效，按浏览器独立随机值索引，受 mu 保护，最多 128 份。
+	analysisSlots chan struct{}        // 分析与告警联查合计最多两个并行请求，为其他管理操作留出连接。
+	wholeExport   chan struct{}        // 其中至多一个整份导出，避免批量下载占满交互查询名额。
+	pool          *pgxpool.Pool        // 生命周期由主进程管理。
+	mux           *http.ServeMux       // 只装载人员管理入口。
+	logins        chan struct{}        // 同时计算口令的数量上限。
+	subscribers   chan struct{}        // 每个管理进程的活动订阅上限。
+	mu            sync.Mutex           // 一并保护登录限速和单点登录的临时请求。
+	window        time.Time            // 当前一分钟窗口的起点。
+	attempts      int                  // 本窗口已受理的尝试数。
 }
 
 // management 注册只允许人员访问的操作。登录及退出单独管理 Cookie，其他请求都要经过授权事务。
-func management(ctx context.Context, pool *pgxpool.Pool, reader analysis.Reader) http.Handler {
-	a := &api{analysisSlots: make(chan struct{}, 2), wholeExport: make(chan struct{}, 1),
+func management(ctx context.Context, pool *pgxpool.Pool, reader analysis.Reader, provider *identity.Provider) http.Handler {
+	a := &api{provider: provider, challenges: make(map[string]challenge), analysisSlots: make(chan struct{}, 2), wholeExport: make(chan struct{}, 1),
 		pool: pool, mux: http.NewServeMux(), logins: make(chan struct{}, 4), subscribers: make(chan struct{}, 32)}
 	a.reports()
 	a.assistance()
@@ -70,6 +73,17 @@ func management(ctx context.Context, pool *pgxpool.Pool, reader analysis.Reader)
 	a.register("GET /api/v1/analysis/operations", "analysis.read", "analysis.operations", "domain version alert_id", func(r request) (any, error) {
 		return analysis.LookupOperations(r, r.tx, r.scope, reader, r.query)
 	})
+	a.register("GET /api/v1/analysis/listeners", "analysis.read", "analysis.listeners", "domain version alert_id", func(r request) (any, error) {
+		return connectors.LookupListeners(r, r.tx, r.scope, reader, r.query)
+	})
+	a.mux.HandleFunc("GET /api/v1/identity", a.methods)
+	if provider.Issuer("oidc") != "" {
+		a.mux.HandleFunc("POST /api/v1/identity/start", a.beginSSO)
+		a.mux.HandleFunc("GET /api/v1/identity/callback", a.callback)
+	}
+	if provider.Issuer("ldaps") != "" {
+		a.mux.HandleFunc("POST /api/v1/identity/directory", a.directory)
+	}
 	a.mux.HandleFunc("POST /api/v1/login", a.login)
 	a.mux.HandleFunc("POST /api/v1/logout", a.logout)
 	a.mux.HandleFunc("GET /api/v1/bootstrap", a.bootstrap)
@@ -109,7 +123,12 @@ func management(ctx context.Context, pool *pgxpool.Pool, reader analysis.Reader)
 			failure(w, access.ErrForbidden)
 			return
 		}
-		protect.ServeHTTP(w, r)
+		// 企业登录的回调、登录表单和会话都绑定到部署者核准的唯一入口。转发头不能改变这个范围。
+		if provider != nil && "http://"+r.Host != provider.Origin() {
+			failure(w, access.ErrForbidden)
+			return
+		}
+		protect.ServeHTTP(w, r.WithContext(access.WithProvider(r.Context(), provider)))
 	})
 }
 
@@ -117,7 +136,7 @@ func management(ctx context.Context, pool *pgxpool.Pool, reader analysis.Reader)
 func (a *api) register(pattern, permission, name, fields string, fn action) {
 	// 慢分析查询在申请数据库连接前限流，给登录、撤权及原有工单留出连接。
 	var slots chan struct{}
-	if name == "analysis.read" || name == "analysis.operations" {
+	if name == "analysis.read" || name == "analysis.operations" || name == "analysis.listeners" {
 		slots = a.analysisSlots
 	}
 	a.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
@@ -305,7 +324,7 @@ func setSession(w http.ResponseWriter, value string) {
 	http.SetCookie(w, c)
 }
 
-// credentials 是一次本地登录请求，只在验证过程中保留输入。
+// credentials 是一次显式账号登录请求，目录与本地使用不同入口，互不转交口令。
 type credentials struct {
 	EnterpriseID string `json:"enterprise_id"` // 受信部署分配的企业编号。
 	PrincipalID  string `json:"principal_id"`  // 企业内唯一的本地人员编号。
@@ -327,8 +346,14 @@ func (a *api) allowLogin(now time.Time) bool {
 	return true
 }
 
-// login 仅接受 JSON 人员身份，不复用产品证书。等待口令计算的并发请求过多时快速失败。
-func (a *api) login(w http.ResponseWriter, r *http.Request) {
+// login 始终只在本地核对口令，不按登录失败结果尝试联系外部目录。
+func (a *api) login(w http.ResponseWriter, r *http.Request) { a.passwordLogin(w, r, false) }
+
+// directory 只接受明确选择企业目录的请求，绝不转为本地登录。
+func (a *api) directory(w http.ResponseWriter, r *http.Request) { a.passwordLogin(w, r, true) }
+
+// passwordLogin 复用人员登录的输入检查和并发上限。认证路径由本机路由固定，不能由请求正文指定。
+func (a *api) passwordLogin(w http.ResponseWriter, r *http.Request, directory bool) {
 	body, err := readBody(r, 4096)
 	if err != nil {
 		failure(w, err)
@@ -350,9 +375,20 @@ func (a *api) login(w http.ResponseWriter, r *http.Request) {
 		failure(w, errBusy)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+	// 目录访问本身限八秒，另留时间给本地签发和拒绝审计。
+	timeout := 6 * time.Second
+	if directory {
+		timeout = 12 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
-	value, scope, err := access.Login(ctx, a.pool, c.EnterpriseID, c.PrincipalID, c.Password)
+	var value string
+	var scope access.Scope
+	if directory {
+		value, scope, err = access.LoginDirectory(ctx, a.pool, c.EnterpriseID, c.PrincipalID, c.Password)
+	} else {
+		value, scope, err = access.Login(ctx, a.pool, c.EnterpriseID, c.PrincipalID, c.Password)
+	}
 	if err != nil {
 		failure(w, err)
 		return

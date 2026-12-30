@@ -4,6 +4,8 @@ import { ArrowLeft, ChevronRight, X } from '@lucide/vue'
 import { APIError, message } from './client'
 import { amount, preciseTime, readAnalysis, term, type Alert, type AnalysisPage, type Result, type Transaction } from './analysis'
 import AnalysisOperations from './AnalysisOperations.vue'
+import AnalysisListeners from './AnalysisListeners.vue'
+import AnalysisIncident from './AnalysisIncident.vue'
 
 // 从明细打开的调查始终属于同一版，不改变原查询的筛选、分页和列表位置。
 const props = defineProps<{
@@ -37,14 +39,14 @@ const collection: Record<string, string> = {
 
 // 同一页按调用号核对两端，按首次接收取整版可见记录，不能沿用已排除另一来源的列表筛选。
 async function load(page: number) {
-    if (!props.row.call_id) return
+    if (!selected.value.call_id) return
     active?.abort()
     active = new AbortController()
     const { signal } = active
     loading.value = true
     try {
         const query = new URLSearchParams({
-            version: props.page.version, clock: 'received', call_id: props.row.call_id,
+            version: props.page.version, clock: 'received', call_id: selected.value.call_id,
             limit: String(limit), tx_page: String(page), alert_page: String(page),
         })
         const { data, deadline } = await readAnalysis(props.page.domain, query, signal)
@@ -66,9 +68,17 @@ async function load(page: number) {
     }
 }
 
-// 同一调用内切换观察点或告警时，把读屏和键盘焦点送回详情标题。
+// 在调用或事件内切换记录时，把焦点送回详情标题。若调用改变，立即撤下旧调用并取消尚未完成的请求。
 async function inspect(row: Alert | Transaction) {
+    const changed = row.call_id !== selected.value.call_id
     selected.value = row
+    if (changed) {
+        active?.abort()
+        related.value = undefined
+        loading.value = false
+        pageNumber.value = 1
+        void load(1)
+    }
     await nextTick()
     if (dialog.value?.open) {
         dialog.value.scrollTop = 0
@@ -110,7 +120,7 @@ onBeforeUnmount(() => {
                     <dt>发生时间</dt><dd>{{ preciseTime(selected.observed_at) }}</dd>
                     <dt>对象</dt><dd>{{ selected.object_id || '未知' }}</dd>
                     <dt>规则</dt><dd>{{ selected.rule_id || '未知' }} · 版本 {{ selected.rule_version || '未知' }}</dd>
-                    <dt>原始等级</dt><dd>{{ selected.level || '未知' }}</dd>
+                    <dt>原始等级</dt><dd>{{ selected.level && selected.level !== 'unknown' ? selected.level : '未知' }}</dd>
                     <dt>平台等级</dt><dd>{{ term(selected.severity) }}</dd>
                 </template>
             </dl>
@@ -172,13 +182,20 @@ onBeforeUnmount(() => {
                 </article>
             </template>
         </details>
+        <AnalysisIncident v-if="'incident_id' in selected && selected.incident_id" :key="'incident-' + selected.incident_id"
+            :page="page" :selected="selected" @inspect="inspect" @invalid="emit('invalid', $event)"
+            @expired="emit('expired')" @deadline="emit('deadline', $event)" />
         <AnalysisOperations v-if="canCheckOperations && 'gap' in selected && selected.gap === ''" :key="selected.id"
             :can-read-inventory="canReadInventory" :object-id="selected.object_id" :business-id="selected.business_id"
             :observed-at="selected.observed_at"
             :domain="page.domain" :version="page.version" :alert-id="selected.id" @invalid="emit('invalid', $event)"
             @expired="emit('expired')" @operation="(section, id) => emit('operation', section, id)" />
+        <AnalysisListeners v-if="canReadInventory && evidence && 'gap' in selected && selected.gap === ''"
+            :key="'listeners-' + selected.id" :domain="page.domain" :version="page.version" :alert-id="selected.id"
+            :object-id="selected.object_id" :observed-at="selected.observed_at"
+            @invalid="emit('invalid', $event)" @expired="emit('expired')" />
         <section aria-label="调用关联">
-            <p v-if="!row.call_id" class="notice">没有已核实的调用编号，不能据此串联其他记录。</p>
+            <p v-if="!selected.call_id" class="notice">没有已核实的调用编号，无法按请求核对事务。</p>
             <p v-else-if="loading" role="status">正在核对本次调用…</p>
             <template v-else-if="related">
                 <p class="caption">按同一次调用核对整版资料，包含首次接收时间可查的记录，不受列表条件限制。</p>

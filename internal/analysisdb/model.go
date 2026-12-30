@@ -71,12 +71,13 @@ type Filter struct {
 	Sort        string    `json:"sort"`         // recent 按时间降序，duration 按有效时长降序。
 }
 
-// TransactionStats 将原始观察与用于计算请求、字节、耗时的主观察点分开计数。
+// TransactionStats 对筛选命中的来源事务、不同调用和已确认的多点调用分别计数。请求指标只取主观察点。
 type TransactionStats struct {
 	Observations    int      `json:"observations"`     // 有效来源观察数，同件重投除外。
 	Transactions    int      `json:"transactions"`     // 来源事务行数，供事务分页。
 	Retries         int      `json:"retries"`          // 原件重投次数，不是业务重试。
 	Calls           int      `json:"calls"`            // 主观察点有效请求或已确认跨点关系中的不同调用数。
+	ConfirmedCalls  int      `json:"confirmed_calls"`  // 其中已有多点证据的不同调用，筛选后只见一端仍计入。
 	Unmatched       int      `json:"unmatched"`        // 缺少可信调用号或无法归入主观察点的来源事务数。
 	Candidates      int      `json:"candidates"`       // 关联待核实的来源事务数，可与未归属重叠。
 	Requests        int      `json:"requests"`         // 主观察点有可信请求时间的请求数。

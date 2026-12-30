@@ -18,6 +18,7 @@ import (
 // syncOptions 固定一处直接观察的访问范围。线上和离线转换使用相同的管理映射。
 type syncOptions struct {
 	Endpoint       analysissync.ReadEndpoint `json:"endpoint"`                  // 获准访问的本机管理服务。
+	Targets        []target                  `json:"targets,omitempty"`         // 可选的签名告警目标许可，最多 256 条。空时不做目标归属。
 	Mapping        config                    `json:"mapping"`                   // 观察点、可信时钟、允许的传输与规则。
 	PageSize       int                       `json:"page_size"`                 // 每次查询 1～100 行来源记录。
 	AlertsFrom     *time.Time                `json:"alerts_from,omitempty"`     // 首次允许核对告警的 UTC 下界，仅签名查询必填。
@@ -50,6 +51,9 @@ func Open(cfg analysissync.Config) (analysissync.Source, error) {
 	var opts syncOptions
 	if strictjson.Decode(cfg.Source, &opts) != nil || !opts.Mapping.valid() || opts.PageSize < 1 || opts.PageSize > maxRows {
 		return nil, errors.New("请检查 NDR-NG 来源参数、授权映射和分页大小")
+	}
+	if err := opts.validateTargets(); err != nil {
+		return nil, err
 	}
 	c, d := opts.Mapping, cfg.Declaration
 	if d.Product != "ndr-ng" || d.InstanceID != c.InstanceID || c.SourceEpoch != cfg.SourceEpoch || d.Sensor != c.Sensor || d.Domain != c.Domain ||

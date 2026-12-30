@@ -297,8 +297,9 @@ async function syncProgress(page, mobile, queries) {
     await button(panel, '来源接收情况').click()
     const state = panel.getByRole('region', { name: '最近一次只读同步' })
     await state.getByText('net-b / stream-b', { exact: true }).waitFor()
-    assert.equal(await state.getByRole('article').count(), 2)
-    assert.equal(await state.getByText('本轮已读完', { exact: true }).count(), 2)
+    assert.equal(await state.getByRole('article').count(), 3)
+    assert.equal(await state.getByText('本轮已读完', { exact: true }).count(), 3)
+    await state.getByText(/仅核对获批的一页，不能代表全部主机告警/).waitFor()
     await state.getByText(/缺少原生告警号，仅作线索/).waitFor()
     await state.getByText(/事务覆盖范围未知/).waitFor()
     await state.scrollIntoViewIfNeeded()
@@ -330,6 +331,81 @@ async function syncProgress(page, mobile, queries) {
     assert.equal(new Set(data.result.alerts.map(item => item.id)).size, count)
     assert.equal(data.result.alerts.length, count)
     for (const key of ['tx_page', 'alert_page', 'limit']) assert(!queries.at(-1).has(key))
+    await listenerReview(page, panel, mobile, queries)
+}
+
+// 只用界面按台账服务筛选，经真实告警取得证据。不能自动请求、在浏览器指定监听或跨记录沿用结果。
+async function listenerReview(page, panel, mobile, queries) {
+    await button(panel, '筛选').click()
+    await field(panel, '对象').fill('orders-api')
+    await field(panel, '来源实例').fill('net-a')
+    await button(panel, '查询').click()
+    const row = panel.getByRole('row').filter({ hasText: 'orders-api' }).filter({ hasText: 'net-a' }).first()
+    await row.getByRole('button').click()
+    const dialog = page.getByRole('dialog')
+    const region = dialog.getByRole('region', { name: '主机监听线索' })
+    await dialog.getByText('相关告警', { exact: true }).waitFor()
+    const version = queries.at(-1).get('version')
+    assert(version)
+    const [reply] = await Promise.all([
+        page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/analysis/listeners'),
+        button(region, '核对监听').click(),
+    ])
+    assert.equal(reply.status(), 200)
+    const params = new URL(reply.url()).searchParams
+    assert.deepEqual([...params.keys()].sort(), ['alert_id', 'domain', 'version'])
+    assert.equal(params.get('version'), version)
+    assert.equal(params.get('domain'), 'east-prod')
+    const data = await reply.json()
+    assert.equal(data.reviewed.items.length, 1)
+    await region.getByText(/告警对象 orders-api · 发生于/).waitFor()
+    const after = region.getByRole('region', { name: '事后核对' })
+    await after.getByText(/host-nsm \/ host-/).waitFor()
+    await after.getByText(data.at_alert.items.length ? '与当时一致' : '事后补录', { exact: true }).waitFor()
+    if (mobile) {
+        await region.evaluate(el => el.scrollIntoView({ block: 'center' }))
+        await inspect(page, 'mobile-analysis-listeners')
+    }
+    await after.getByText('查看关系和来源依据').click()
+    await after.getByText(/关系 order-listener · 依据 review-01/).waitFor()
+    await after.getByText('ledger-east · 修订 1 · 已确认', { exact: true }).waitFor()
+    await after.getByText(/关系发布于 20/).waitFor()
+    for (const key of ['source_ref', 'native_id', 'parent_id']) {
+        assert((await after.innerText()).includes(data.reviewed.items[0][key]))
+    }
+    assert.doesNotMatch(await region.innerText(), /2001:db8|127\.0\.0\.1|dst_port|request\.uri/)
+    await region.evaluate(el => el.scrollIntoView({ block: 'center' }))
+    await inspect(page, mobile ? 'mobile-analysis-listener-evidence' : 'analysis-listeners')
+    await button(region, '重新核对监听').click()
+    await after.getByText(/host-nsm \/ host-/).waitFor()
+    await dialog.getByRole('button', { name: /point-a [ab]{64}/ }).click()
+    await dialog.getByRole('heading', { name: /事务详情/ }).waitFor()
+    assert.equal(await region.count(), 0)
+    await dialog.getByRole('button', { name: /point-a .*ndr:DEMO_ORDER/ }).click()
+    await button(region, '核对监听').waitFor()
+    assert.equal(await region.getByRole('article').count(), 0)
+    // 跨产品事件的检索不能继承最初的单一来源筛选，切到主机告警不能保留先前网络事务。
+    const incident = dialog.getByRole('region', { name: '同一分析事件' })
+    await button(incident, '查看成案告警').click()
+    const host = incident.getByRole('button', { name: /NSM · 4294967295/ })
+    await host.waitFor()
+    assert.equal(queries.at(-1).get('version'), version)
+    assert(queries.at(-1).get('incident_id') && !queries.at(-1).has('source'))
+    assert.equal(queries.at(-1).get('clock'), 'observed')
+    const network = incident.getByRole('button', { name: /NDR-NG · ndr:DEMO_ORDER/ }).first()
+    await network.waitFor()
+    await incident.evaluate(el => el.scrollIntoView({ block: 'center' }))
+    await inspect(page, mobile ? 'mobile-analysis-cross-products' : 'analysis-cross-products')
+    await host.click()
+    await dialog.getByRole('heading', { name: /告警详情 nsm-hit-/ }).waitFor()
+    await dialog.getByText(/没有已核实的调用编号/).waitFor()
+    assert.equal(await dialog.getByText('来源事务', { exact: true }).count(), 0)
+    assert.equal(await host.getAttribute('aria-current'), 'true')
+    await network.click()
+    await dialog.getByText('来源事务', { exact: true }).waitFor()
+    assert(queries.at(-1).get('call_id') && queries.at(-1).get('version') === version)
+    await button(dialog, '返回列表').click()
+    assert.equal(await field(panel, '来源实例').inputValue(), 'net-a')
 }
 
 // 同一版先查完整一分钟，再按时段和状态缩小范围，最后检查空集与失效重查。
@@ -337,6 +413,7 @@ async function transactions(page, queries, mobile) {
     const panel = await navigate(page, '事务分析')
     await totals(panel, ['3', '3', '50%', '120 毫秒', '480 毫秒'])
     assert.equal(await panel.locator('tbody tr').count(), 4)
+    await panel.getByText('其中 1 次经多点确认', { exact: true }).waitFor()
     await inspect(page, mobile ? 'mobile-analysis-transactions' : 'analysis-transactions')
     await inputProgress(page, panel)
     await linked(page, panel, 'T2', mobile)
@@ -449,6 +526,7 @@ async function reviewer(page) {
     await dialog.getByRole('heading', { name: '告警详情' }).waitFor()
     assert.equal(await dialog.getByRole('region', { name: '历史资产核对' }).count(), 0)
     assert.equal(await dialog.getByRole('region', { name: '当前处置' }).count(), 0)
+    assert.equal(await dialog.getByRole('region', { name: '主机监听线索' }).count(), 0)
     assert.doesNotMatch(await dialog.innerText(), /\b(T2|B9|A1|A2)\b|来源原件与映射/)
     await inspect(page, 'analysis-reviewer')
 }
@@ -460,6 +538,7 @@ async function verify(browser, account, mobile = false) {
     try {
         const page = await context.newPage()
         const queries = []
+        let listenerRequests = 0
         let operationRequests = 0
         let ready = false
         page.setDefaultTimeout(15000)
@@ -480,6 +559,7 @@ async function verify(browser, account, mobile = false) {
                 return route.abort()
             }
             if (url.pathname === '/api/v1/analysis') queries.push(url.searchParams)
+            if (url.pathname === '/api/v1/analysis/listeners') listenerRequests++
             if (url.pathname === '/api/v1/analysis/operations') operationRequests++
             return route.continue()
         })
@@ -499,6 +579,7 @@ async function verify(browser, account, mobile = false) {
             await require('./analysis_route.cjs')(page, queries, mobile, { navigate, currentOperations, inspect })
         }
         assert(ready, '未收到真实订阅就绪通知')
+        assert.equal(listenerRequests, syncOnly ? 2 : 0, '监听核对须由人员主动发起')
         assert.equal(operationRequests, syncOnly || account === 'reviewer' ? 0 : mobile ? 2 : 4, '出现未经点击的运营核对请求')
         assert(queries.length && queries.every(q => q.get('domain') === 'east-prod'), '查询超出选定观察域')
     } finally {

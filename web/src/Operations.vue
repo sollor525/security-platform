@@ -375,10 +375,10 @@ function saved(next: Snapshot) {
                     </section>
                     <section v-if="ticket" class="op-section">
                         <h3>通知记录</h3>
-                        <p class="caption">仅本地替身。送达后仍须单独复核工单。</p>
+                        <p class="caption">接收端确认只说明通知已送达，工单仍须单独复核。</p>
                         <p v-if="result.deliveries_truncated" class="caption">仅展示全域最近 200 项通知中的相关结果。</p>
                         <article v-for="d in notices" :key="d.id">
-                            <strong>{{ d.target_id }} · {{ label(d.status) }}</strong>
+                            <strong>{{ d.target_id }} · {{ d.channel === 'webhook' ? 'HTTPS 通知' : '本地替身' }} · {{ label(d.status) }}</strong>
                             <p class="caption">工单修订 {{ d.revision }} · 已尝试 {{ d.attempts }} 次</p>
                             <p>{{ d.results.map(label).join(' → ') }}</p>
                         </article>

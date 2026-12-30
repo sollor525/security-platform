@@ -1,6 +1,6 @@
 # 本机只读同步
 
-`analysis-adapter sync` 通过 HTTPS 分页读取同机的 NDR-NG 或 NTA 管理接口，逐件向[平台分析入口](analysis-openapi.json)提交批准的摘要。每个进程只读一个产品实例、一个域、一个观察点和一个生产周期。只处理导出文件时使用[离线转换](ANALYSIS_ADAPTER.md)。NTA 的批准规则、起点和断流条件见 [NTA 告警线索](ANALYSIS_NTA.md)。
+`analysis-adapter sync` 通过 HTTPS 分页读取同机的 NDR-NG 或 NTA 管理接口，逐件向[平台分析入口](analysis-openapi.json)提交批准的摘要。每个进程只读一个产品实例、一个域、一个观察点和一个生产周期。只处理导出文件时使用[离线转换](ANALYSIS_ADAPTER.md)。NTA 的批准规则、起点和断流条件见 [NTA 告警线索](ANALYSIS_NTA.md)。本仓的 NSM 文件交接只接受一页，必须带 `-once`，没有来源账号或轮询。需要持续交付时，在 NSM 单独启用[原生告警出口](ANALYSIS_NSM.md#持续交付告警)。下文的管理端读取配置只适用于 NDR-NG 和 NTA。
 
 ## 接入前核对
 
@@ -28,6 +28,33 @@ build/analysis-adapter sync -config /etc/analysis-adapter/net-a.json
 - 签名查询返回的地址、端口、路径、规则描述等管理字段只在本次内存筛选期间存在。查询快照和分页票据不进断点。进程重启或快照过期后，按原时段重新读取并核对已确认页的顺序、数量和许可内容。若有变化，从该时段首行重查。连续两次失效、恢复需重读超过 1000 页或返回顺序异常时停止。
 - 缺少原生身份或时钟依据时沿用未知状态。只有满足同源授权且原生编号齐全的告警才能引用本产品事务。没有跨产品单次尝试号，不能据此认定两台产品看到了同一次请求。
 
+## 按签名核实目标
+
+仅对本机 NDR-NG 管理查询，可在 `source` 内给 `mapping` 同级增加可选的 `targets` 数组。下面是合成示例。先在本域台账确认目标在该时段的唯一归属。存在代理、共享入口、地址转换或复用而未能证明归属时，不要启用对应项。
+
+```json
+{
+    "targets": [
+        {
+            "signature_id": "ndr:DEMO_ORDER",
+            "release": "7",
+            "address": "2001:db8::42",
+            "port": 443,
+            "transport": "tls",
+            "object_id": "orders-api",
+            "business_id": "shop",
+            "direction": "in",
+            "valid_from": "2026-12-20T08:00:00Z",
+            "valid_until": "2026-12-20T09:00:00Z"
+        }
+    ]
+}
+```
+
+最多 256 项，仍受配置文件总大小限制。只允许已核实的签名及发布版本、原生告警号、可信发生时钟和直接观察的请求侧命中。`dst_ip`、`dst_port` 是本行的目标地址和端口，只在本地与单一地址、非零端口及 `tcp` 或 `tls` 逐项核对。不能用网段、区域标识、通配、回环、链路本地或 IPv4 映射的 IPv6 地址。对相同签名、版本、目标和传输方式，世界时区间含起点、不含终点，禁止重叠。
+
+`object_id` 和可选的 `business_id` 必须是已批准的别名。`direction` 由管理员明确为 `in`、`out` 或 `local`，分别表示入站、出站或本地。命中后只写这三个字段。未匹配时保留告警和原有同源引用，缺失的归属保持未知。配置变化须先对账，不能改写已确认原件。来源地址、端口不进入平台、待发页和错误信息。按[监听核对说明](ANALYSIS_NSM.md#在告警中核对监听)另行确认服务关系。
+
 ## 进度上报和核对
 
 每轮在标准输出写一行 JSON。`pages` 是本轮完整确认的页数，`stored` 是收到持久接收回执的件数，`known` 是本地复查一致的件数，`pending` 是本轮发现的待确认件数。`done` 只表示已读到本轮末页。即使读到末页也要检查缺口，不能据此认定上游采集完整或数据已发布到 ClickHouse。
@@ -44,6 +71,8 @@ HTTP 200 返回本轮进度和 `received_at`，即平台首次接受该序号的
 | `ndr_transaction_coverage_unknown`、`ndr_alert_unknown`、`ndr_alert_retention_limited` | 事务覆盖未知，告警覆盖未知或受留存限制。空页不能据此判断没有风险 |
 | `ndr_indirect_observation`、`ndr_transport_not_approved`、`ndr_non_http_signature` | 已跳过间接观察、未批准传输或非 HTTP 签名 |
 | `ndr_transaction_conflict`、`ndr_response_status_unsupported` | 已跳过来源冲突或平台不支持的响应状态，须回来源核实 |
+| `ndr_target_unverified` | 该签名启用了目标核对，但至少一行缺少足够依据。核对时段、目标、传输和请求方向 |
+| `nsm_approved_page_only`、`nsm_time_unknown`、`nsm_target_unknown` | 只代表获批页。后两项分别提示时间未知或未取得服务归属 |
 | `ndr_snapshot_expired`、`ndr_snapshot_reopened`、`ndr_snapshot_changed` | 快照过期、已重开并核对前缀，或历史变化而回到原时段起点 |
 
 ## 断点和恢复
@@ -63,13 +92,13 @@ HTTP 200 返回本轮进度和 `received_at`，即平台首次接受该序号的
 
 ## 验证
 
-在仓库根目录运行 `go test ./internal/analysissync ./internal/analysisadapter ./internal/ntaadapter ./cmd/analysis-adapter`。测试使用本机临时 HTTPS 服务、测试证书和合成资料，覆盖读取许可、快照变化、只读路径、换账号与密码轮换、事件修订号、回执错配、断点重启和原字节补发。
+在仓库根目录运行 `go test ./internal/analysissync ./internal/analysisadapter ./internal/ntaadapter ./internal/nsmadapter ./cmd/analysis-adapter`。测试使用本机临时 HTTPS 服务、测试证书和合成资料，覆盖读取许可、快照变化、只读路径、换账号与密码轮换、事件修订号、回执错配、断点重启和原字节补发。
 
 ### 隔离核对 NDR-NG 管理程序
 
 以下联验需要源码仓库中的脚本。按源码内 `docs/ANALYSIS.md` 准备四个程序、PostgreSQL、ClickHouse 和 OpenSSL。需要 Linux x86-64、允许创建独立用户、挂载和网络命名空间的 `bwrap`，以及支持 bcrypt 口令散列的 Python `crypt` 模块。用 `SP_TEST_NDR_BIN` 显式指定经过核对的本机 `ndr-web`。未设置时只运行 NDR-NG 模拟来源。
 
-以下命令适用于相邻仓库 `ndr-ng` 的 `c582f7a` 版本，要求已备好 Go 1.25、C 编译器、本机依赖缓存及该版本的 `web/bundle`。只在本仓生成管理程序。有同版管理程序时可直接用最后一条命令替换二进制路径。
+以下命令适用于相邻仓库 `ndr-ng` 的 `996917b` 版本，要求已备好 Go 1.25、C 编译器、本机依赖缓存及该版本的 `web/bundle`。只在本仓生成管理程序。有同版管理程序时可直接用最后一条命令替换二进制路径。
 
 ```sh
 mkdir -p build/ndr-web/bin
@@ -80,4 +109,32 @@ SP_TEST_NDR_BIN="$PWD/build/ndr-web/bin/ndr-web" python3 -B scripts/smoke.py --a
 
 `scripts/ndr_check.py` 在独立挂载和回环网内只使用本次临时证书、合成账号配置和空状态目录。管理程序建库后停机，脚本只向新建的空库装入一笔完整事务、一笔缺响应的事务和各自的签名告警。重启后，适配器通过 HTTPS 分别按每页一行读取事务和告警，预期四页、五件交付。第二次启动同步器应无新交付。`scripts/analysis_sync_check.py` 同时核对回执、进度、增量发布和同源事务回查。该用例不启动采集程序，不验证现场流量、真实检测率、历史完整性或跨产品调用关联。
 
-2026-12-27 用上述 NDR-NG 源码构建和一次性测试库通过联验，平台首次接收五件，重启同步器后新增零件。
+2026 年 12 月 29 日用上述版本和一次性测试库通过联验，平台首次接收五件，重启同步器后新增零件。两条签名告警的目标分别核对为同一服务，原生事务引用保持独立。
+
+### 核对真实 HTTP 业务
+
+源码中的 `scripts/ndr_live.py` 另用一份空库，把三次普通订单查询的双向副本送到 NDR-NG 自带的 VPP 数据面。只启用 HTTP 事务元数据，关闭告警订阅，不采集正文、不抓包、不解密。管理端开启 `event_ingest.ndr_transactions`，即接收该数据面的事务。测试只读取健康状态和事务页。适配器仅获准读 `tcp` 事务，不访问告警页。
+
+在已授权创建隔离环境的 Linux 主机上，除上节依赖外还需 `ip`、`tc`、`mount`、`unshare`、Python 的 `cryptography`、两个逻辑核和相邻仓库的镜像测试夹具。确认 `SP_TEST_NDR_RUNTIME` 指向同批发布的 `runtime` 目录，包含 `CONTENTS` 校验清单、`vpp`、`vppctl`、`ndr-web`、共享库和两个插件。程序、共享库或测试夹具不匹配时停止，不要混入别的构建。清单核对用于检查文件是否一致，使用前还应自行核实包的来源。
+
+这项用例核对的是三岗位配置引入前的独立发布。`share/ndr-build/manifest.json` 中 `internal/management/config/config.go` 的 SHA-256 须为 `3bf5550f22093bb6d7839e07b7679bdac96de05d6161bfe01aced625d060e949`。这版不接受 `role` 字段，只创建一个临时查询账号，不授予可选的管理权。上节 `996917b` 管理程序则按该版要求配置三个岗位。两个用例的程序、账号和库互不混用。
+
+```sh
+export SP_TEST_NDR_RUNTIME=/path/to/approved/runtime
+unshare --net --mount --pid --fork --kill-child --mount-proc -- bash -ec 'ip link set lo up; exec python3 -B scripts/smoke.py --site ndr'
+```
+
+测试在独立网络中创建临时交换机和业务两端。账号、证书和数据库都只在本轮使用。核对真实返回的 200、202、404 三个响应与来源原生号，重启适配器重读两页后仍应只有六份原件。按首次接收时间可查六份原件和三笔事务。分析结果保留正文长度和单侧观察时刻。缺少可信请求开始时间，因此不计入每秒请求数、计量调用数、错误率和耗时样本。上游覆盖范围仍为未知。此项不验证物理网卡或跨产品同次请求。
+
+### 真实告警联合调查
+
+源码内 `scripts/smoke.py --site joint` 将上节的旁路观察与 [NSM 持续告警](ANALYSIS_NSM.md#持续交付告警)和[订单应用](REQUESTS.md)放进同一轮。需要另备支持 `watch -alerts` 的 NSM 独立管理端、桥接程序、主机程序和 Nginx 模块，位置按源码仓库的 `docs/DEVELOPMENT.md` 核对。明确设置 `SP_TEST_NSM_BIN`、`SP_TEST_NDR_RUNTIME`，本轮运行目录还须包含同批 `bin/ndr-rulesvc`。在隔离测试机执行。
+
+```sh
+unshare --net --mount --pid --fork --kill-child --mount-proc -- bash -ec 'ip link set lo up; exec python3 -B scripts/smoke.py --site joint'
+```
+
+1. 用 NDR-NG 现有测试工具签发第 401 版临时规则包。只包含一条 `ndr:SP_ORDER`，匹配 `GET /orders/ready` 这条普通查询。签名私钥使用后立即删除。引擎和管理程序分别核对签名，查询账号没有管理权限。确认活动版本和规则数后才开始业务。规则的 `request.url` 在本次产品版本中按请求头处理，命中位置为 `request.head`。
+2. 三笔 HTTP 查询通过私有交换机。只在成功分支经本轮专用管道通知业务程序访问 NSM 正在观察的 HTTPS 首页。首页实际调用网关和后端，收到响应后订单前台才返回 200。202 和 404 两个分支不启动首页查询，也不应命中网络规则。管道只传请求动作与完成状态，不能用它填写跨产品尝试号。VPP 仅接收旁路副本。
+3. 除事务外开启告警接收。通过只读查询核实一条网络命中与 200 的事务共用同一 `txn_id`。已核实的虚拟入口和首页属于同一获准的订单服务。本机按规则版本、精确目标、方向和时段映射服务。按两页事务、一页告警交接七份原件，重启重读后不再交付。关闭抓包，产品可能在临时库保留其自身的脱敏证据。平台不请求原始证据或传输正文，退出后回收本轮产品数据。
+4. 按事件号核对 NDR-NG 与 NSM 两个来源。只让可信时刻、获准服务与方向均相符的命中参与成案。NDR-NG 可查本产品事务，NSM 命中不得引用该事务或下游调用。未获准的地址、请求路径不能出现在平台结果中。时间未知的命中仍可按收件时间调查。联合成案只证明同一服务在规定时段内有两种独立观察。

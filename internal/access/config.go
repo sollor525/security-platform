@@ -101,13 +101,18 @@ func checkChanges(previous Settings, c Config) error {
 		if !ok || (old.State == "retired" && u.State != "retired") {
 			return fmt.Errorf("%w，已有账号不可省略、改作来源或在退役后恢复", ErrConflict)
 		}
+		// 已绑定的账号不能改到另一个外部身份或退回本地登录。替换人员时分配新的主体号。
+		if old.AuthMethod != "" && (old.AuthMethod != u.AuthMethod || old.Issuer != u.Issuer || old.ExternalSubject != u.ExternalSubject) ||
+			old.State == "retired" && u.AuthMethod != old.AuthMethod {
+			return fmt.Errorf("%w，已有外部身份或退役账号的绑定不可变更", ErrConflict)
+		}
 		if old.State == "active" {
 			delete(users, old.ID)
 		}
 	}
 	// 新账号和先前停用的账号没有可沿用的口令。
 	for _, u := range users {
-		if u.State == "active" && c.Passwords[u.ID] == "" {
+		if u.State == "active" && u.AuthMethod == "" && c.Passwords[u.ID] == "" {
 			return fmt.Errorf("%w，请为新增或重新启用的账号单独提供口令", ErrInvalid)
 		}
 	}
@@ -170,14 +175,15 @@ func save(ctx context.Context, tx pgx.Tx, c Config, previous Settings, revision 
 		return err
 	}
 	for _, u := range c.Users {
-		// 使用已有摘要时在服务端取值，避免将原摘要送回管理进程。停用或退役直接清除。
-		_, err := tx.Exec(ctx, `INSERT INTO security_platform.principals(enterprise_id,principal_id,kind,name,state,role,permissions,expires_at,password_hash)
+		// 只有活跃本地账号能沿用口令摘要。停用、退役或改用外部身份时，同一事务清除旧摘要。
+		_, err := tx.Exec(ctx, `INSERT INTO security_platform.principals(enterprise_id,principal_id,kind,name,state,role,permissions,expires_at,password_hash,auth_method,issuer,external_subject)
             VALUES($1,$2,'user',$3,$4,$5,COALESCE($6::text[],'{}'),$7,
-                CASE WHEN $4='active' THEN COALESCE($8::bytea,(SELECT password_hash FROM security_platform.principals
-                    WHERE enterprise_id=$1 AND principal_id=$2)) END)
+                CASE WHEN $4='active' AND $9='' THEN COALESCE($8::bytea,(SELECT password_hash FROM security_platform.principals
+                    WHERE enterprise_id=$1 AND principal_id=$2)) END,$9,$10,$11)
             ON CONFLICT(enterprise_id,principal_id) DO UPDATE SET name=EXCLUDED.name,state=EXCLUDED.state,role=EXCLUDED.role,
-            permissions=EXCLUDED.permissions,expires_at=EXCLUDED.expires_at,password_hash=EXCLUDED.password_hash`,
-			id, u.ID, u.Name, u.State, u.Role, u.Permissions, u.ExpiresAt, hashes[u.ID])
+            permissions=EXCLUDED.permissions,expires_at=EXCLUDED.expires_at,password_hash=EXCLUDED.password_hash,
+            auth_method=EXCLUDED.auth_method,issuer=EXCLUDED.issuer,external_subject=EXCLUDED.external_subject`,
+			id, u.ID, u.Name, u.State, u.Role, u.Permissions, u.ExpiresAt, hashes[u.ID], u.AuthMethod, u.Issuer, u.ExternalSubject)
 		if err != nil {
 			return err
 		}

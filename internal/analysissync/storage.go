@@ -22,6 +22,7 @@ const (
 	stateName   = "checkpoint.json" // 受限位置和当前件的重投边界。
 	pageName    = "pending.json"    // 已经通过来源适配和接收格式校验的一页原字节。
 	journalName = "receipts.log"    // 只追加本周期已核实的回执及原字节摘要。
+	partialName = ".sync.partial"   // 只在持有目录锁时写入，绝不直接作为已确认状态读取。
 )
 
 var errStorage = errors.New("断点目录、文件权限或持久化失败，请保留原目录核实，禁止重新初始化")
@@ -75,19 +76,47 @@ type store struct {
 // sum 用固定长度十六进制摘要核对规范化配置、断点和已发送字节。
 func sum(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
 
-// openStore 只允许当前用户拥有的专用目录，非阻塞互斥并在任何网络请求前核实持久位置。
-func openStore(path, binding string) (*store, error) {
+// lockDirectory 在读写分页断点或应用原件前独占专用目录。已有目录必须由当前账号独享，调用方负责关闭。
+func lockDirectory(path string, create bool) (*store, error) {
 	if path == "" {
 		return nil, errStorage
 	}
-	if err := os.Mkdir(path, 0700); err != nil && !errors.Is(err, os.ErrExist) {
-		return nil, errStorage
+	if create {
+		if err := os.Mkdir(path, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+			return nil, errStorage
+		}
 	}
 	dir, err := os.OpenFile(path, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, errStorage
 	}
-	s := &store{dir: dir, seen: make(map[string]string)}
+	s := &store{dir: dir}
+	if syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		return nil, errors.Join(errors.New("本机断点目录已被占用或无法加锁"), s.close())
+	}
+	info, err := dir.Stat()
+	if err != nil || info.Mode().Perm() != 0700 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+		return nil, errors.Join(errStorage, s.close())
+	}
+	return s, nil
+}
+
+// syncParent 首次写入前先确保专用目录自身的创建已持久化，不能只有目录内的文件同步成功。
+func syncParent(path string) error {
+	parent, err := os.Open(filepath.Dir(filepath.Clean(path)))
+	if err != nil || errors.Join(parent.Sync(), parent.Close()) != nil {
+		return errStorage
+	}
+	return nil
+}
+
+// openStore 在任何分页请求前锁定目录，核实本周期的位置和已确认索引。
+func openStore(path, binding string) (*store, error) {
+	s, err := lockDirectory(path, true)
+	if err != nil {
+		return nil, err
+	}
+	s.seen = make(map[string]string)
 	if err := s.load(path, binding); err != nil {
 		return nil, errors.Join(err, s.close())
 	}
@@ -96,18 +125,10 @@ func openStore(path, binding string) (*store, error) {
 
 // load 新目录只能从空状态开始。已有任何文件时必须能完整读回原断点，不能把损坏解释成首次启动。
 func (s *store) load(path, binding string) error {
-	if syscall.Flock(int(s.dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
-		return errors.New("本机断点目录已被占用或无法加锁")
-	}
-	info, err := s.dir.Stat()
-	if err != nil || info.Mode().Perm() != 0700 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
-		return errStorage
-	}
-	_, err = s.dir.Readdirnames(1)
+	_, err := s.dir.Readdirnames(1)
 	if errors.Is(err, io.EOF) {
-		parent, err := os.Open(filepath.Dir(filepath.Clean(path)))
-		if err != nil || errors.Join(parent.Sync(), parent.Close()) != nil {
-			return errStorage
+		if err := syncParent(path); err != nil {
+			return err
 		}
 		s.state = checkpoint{Binding: binding, Chain: binding}
 		s.journal, err = s.file(journalName, os.O_RDWR|os.O_CREATE|os.O_EXCL|os.O_APPEND)
@@ -186,8 +207,7 @@ func (s *store) write(name string, v any, limit int) (string, error) {
 		return "", errors.New("单页或断点内容超限，未推进读取位置")
 	}
 	digest := sum(data)
-	const tmp = ".sync.partial"
-	f, err := s.file(tmp, os.O_WRONLY|os.O_CREATE)
+	f, err := s.file(partialName, os.O_WRONLY|os.O_CREATE)
 	if err != nil {
 		return "", err
 	}
@@ -204,7 +224,7 @@ func (s *store) write(name string, v any, limit int) (string, error) {
 		return "", errStorage
 	}
 	fd := int(s.dir.Fd())
-	if syscall.Renameat(fd, tmp, fd, name) != nil || s.dir.Sync() != nil {
+	if syscall.Renameat(fd, partialName, fd, name) != nil || s.dir.Sync() != nil {
 		return "", errStorage
 	}
 	return digest, nil

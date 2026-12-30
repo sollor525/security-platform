@@ -1,4 +1,4 @@
-// collector 离线核对并限量缓存合成采样，只有显式调用 deliver 才向本机测试中心提交一批。
+// collector 按计划核对和缓存区域采样。只有 poll 可读获准设备，只有 deliver 可向本机中心提交一批。
 package main
 
 import (
@@ -25,6 +25,9 @@ func main() {
 
 // run 借用调用方的输入输出流。格式错误、采样无效或读写失败均返回错误。
 func run(args []string, in io.Reader, out io.Writer) error {
+	if len(args) > 0 && args[0] == "poll" {
+		return pollCommand(args[1:], out)
+	}
 	if len(args) > 0 && args[0] == "deliver" {
 		return deliverCommand(args[1:], out)
 	}
@@ -35,7 +38,7 @@ func run(args []string, in io.Reader, out io.Writer) error {
 		return checkSummary(args[1], in, out)
 	}
 	if len(args) != 1 || args[0] != "rate" {
-		return errors.New("用法为 collector rate < rate.json、collector check plan.json < batch.json、" + queueUsage + " 或 " + deliverUsage)
+		return errors.New("用法为 collector rate < rate.json、collector check plan.json < batch.json、" + queueUsage + "、" + pollUsage + " 或 " + deliverUsage)
 	}
 	data, err := io.ReadAll(io.LimitReader(in, maxInput+1))
 	if err != nil {

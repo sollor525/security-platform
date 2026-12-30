@@ -29,7 +29,8 @@ type State struct {
 	Held              int64            `json:"held"`               // 等待人工复核的原件数，不会自动重新核验。
 	Agreements        int64            `json:"agreements"`         // 已保存的产品能力声明版本数，含历史声明。
 	ClosedEpochs      int64            `json:"closed_epochs"`      // 已封存的来源生产周期数。
-	Notifications     int64            `json:"notifications"`      // 仍需送达或回查的本地通知数。
+	Notifications     int64            `json:"notifications"`      // 仍需送达或回查的本地与网络通知数。
+	WebhookTargets    int64            `json:"webhook_targets"`    // 当前策略中登记的网络目标数，不能推断其在线或许可有效。
 	Checkpoints       int64            `json:"checkpoints"`        // 产品分域断点数。
 	Regional          int64            `json:"regional"`           // 区域计划修订数。
 	Evidence          int64            `json:"evidence"`           // 已提交的资产和关系等台账历史条数。
@@ -76,6 +77,8 @@ func inspect(ctx context.Context, tx pgx.Tx) (State, error) {
             (SELECT count(*) FROM security_platform.connector_capabilities),
             (SELECT count(*) FROM security_platform.connector_closed_epochs),
             (SELECT count(*) FROM security_platform.operation_deliveries WHERE status IN ('pending','unknown')),
+            (SELECT count(*) FROM security_platform.operation_domains d,
+                jsonb_path_query(d.state,'$.policy.targets[*] ? (@.mode == "webhook")')),
             (SELECT count(*) FROM security_platform.connector_checkpoints),
             (SELECT count(*) FROM security_platform.regional_plans),
             (SELECT count(*) FROM security_platform.inventory_history),
@@ -89,7 +92,7 @@ func inspect(ctx context.Context, tx pgx.Tx) (State, error) {
                 LEFT JOIN security_platform.access_policies p ON p.enterprise_id=old.key::uuid
                 WHERE p.revision IS NULL OR p.revision<=old.value::bigint)
         FROM security_platform.service_control WHERE singleton`).Scan(&s.Bound, &s.WriterID, &s.Mode, &s.Revisions,
-		&s.Pending, &s.Held, &s.Agreements, &s.ClosedEpochs, &s.Notifications, &s.Checkpoints, &s.Regional, &s.Evidence, &s.Reports,
+		&s.Pending, &s.Held, &s.Agreements, &s.ClosedEpochs, &s.Notifications, &s.WebhookTargets, &s.Checkpoints, &s.Regional, &s.Evidence, &s.Reports,
 		&s.AnalysisDomains, &s.AnalysisOriginals, &s.AnalysisHolds, &s.AnalysisBatches, &s.AnalysisLeases, &s.Verified)
 	if err != nil {
 		return State{}, err
@@ -125,8 +128,11 @@ func inspect(ctx context.Context, tx pgx.Tx) (State, error) {
                 FROM security_platform.assistant_catalog GROUP BY enterprise_id,domain_id
             UNION ALL SELECT jsonb_build_array('report',enterprise_id,report_id,revision,status,encode(digest,'hex'))::text
                 FROM security_platform.report_revisions
-            UNION ALL SELECT jsonb_build_array('notice',delivery_id,status,attempts,revision)::text
-                FROM security_platform.operation_deliveries WHERE status IN ('pending','unknown')
+            UNION ALL SELECT jsonb_build_array('notice',d.delivery_id,d.status,d.attempts,d.revision,
+                d.webhook_sha256,d.webhook_access_revision,d.webhook_revoked,a.result)::text
+                FROM security_platform.operation_deliveries d LEFT JOIN security_platform.operation_attempts a
+                    ON a.delivery_id=d.delivery_id AND a.attempt=d.attempts
+                WHERE d.status IN ('pending','unknown')
             UNION ALL SELECT jsonb_build_array('page',enterprise_id,instance_id,domain_id,source_epoch,
                 database_id,snapshot,page_cursor,next_cursor,encode(page_digest,'hex'))::text FROM security_platform.connector_checkpoints
             UNION ALL SELECT jsonb_build_array('regional',enterprise_id,domain_id,lease,collector_id,source_revision,last_sequence)::text
@@ -176,7 +182,7 @@ func transition(s State, c Change) (string, error) {
 	return "", access.ErrConflict
 }
 
-// quarantine 在处理权锁内一并隔离旧会话、机器许可、分享、游标和知识。保留原任务、历史证据与退役标记。
+// quarantine 在处理权锁内一并隔离旧会话、机器许可、分享、游标、网络通知和知识。保留原任务、历史证据与退役标记。
 const quarantine = `
     UPDATE security_platform.access_policies SET revision=revision+1;
     UPDATE security_platform.principals SET state='disabled',password_hash=NULL,certificate_sha256=NULL,source_revision=source_revision+1
@@ -196,7 +202,27 @@ const quarantine = `
     UPDATE security_platform.analysis_domains d SET revision=s.revision,position=d.position+1
         FROM disabled s WHERE d.enterprise_id=s.enterprise_id AND d.domain_id=s.domain_id;
     UPDATE security_platform.report_grants SET revoked_at=clock_timestamp() WHERE revoked_at IS NULL;
-    UPDATE security_platform.operation_deliveries SET status='unknown' WHERE status='pending';
+    UPDATE security_platform.operation_deliveries SET status='unknown',webhook_revoked=(webhook_sha256 IS NOT NULL)
+        WHERE status='pending' OR (status='unknown' AND webhook_sha256 IS NOT NULL);
+    -- 备份中的目标许可不能用于新工单。只更新启用网络目标的域，保留本地替身、目标次序、关联规则和旧版历史。
+    WITH disabled AS (
+        SELECT enterprise_id,domain_id,(state#>>'{policy,revision}')::bigint+1 AS revision,
+            (SELECT jsonb_agg(CASE WHEN item->>'mode'='webhook'
+                    THEN (item-'webhook_sha256')||'{"mode":"off"}'::jsonb ELSE item END ORDER BY n)
+                FROM jsonb_array_elements(state#>'{policy,targets}') WITH ORDINALITY t(item,n)) AS targets
+        FROM security_platform.operation_domains
+        WHERE (state#>'{policy,targets}') @> '[{"mode":"webhook"}]'::jsonb
+    ), changed AS (
+        UPDATE security_platform.operation_domains d
+            SET state=jsonb_set(jsonb_set(d.state,'{policy,targets}',s.targets),'{policy,revision}',to_jsonb(s.revision)),
+                updated_at=clock_timestamp()
+            FROM disabled s WHERE d.enterprise_id=s.enterprise_id AND d.domain_id=s.domain_id
+            RETURNING d.enterprise_id,d.domain_id,s.revision,d.state->'policy' AS policy
+    )
+    INSERT INTO security_platform.operation_history
+        (enterprise_id,domain_id,kind,object_id,revision,actor,action,reason,body)
+        SELECT enterprise_id,domain_id,'policy','local',revision,'db:'||session_user,'configure',
+            '恢复隔离已关闭网络通知，需重新核准接收端',policy FROM changed;
     -- 备份之后可能已有撤回。为每个已有目录追加停用版，保留已撤回条目的原依据，其余逐篇撤回。
     -- 系统隔离不冒用原审核人。执行身份由目录记录，审批单号与本次恢复一同提交。
     WITH latest AS (

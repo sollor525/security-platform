@@ -83,6 +83,9 @@ def initial_config(env, work, products, capacity, preview):
     inventory = json.loads((EXAMPLES / "inventory.json").read_bytes())
     orders = next(asset for asset in inventory["assets"] if asset["id"] == "orders")
     inventory["assets"].append(dict(orders, id="shop", native_id="shop", name="商城业务", evidence="service-02"))
+    inventory["assets"].append(dict(id="orders-api", domain=DOMAIN, instance_id="ledger-east", type="service",
+                                    native_id="orders-api", epoch="svc-01", name="订单接口", evidence="service-03",
+                                    status="unknown", revision=1))
     run(env, "import", "inventory", write(work, "inventory.json", inventory))
     # 这张单由独立运营台账在测试库预先建立。之后分析查询只能核对，不能新建或改变它。
     sources = [{"id": name, "kind": "network", "available": True, "levels": {"H": "high"}} for name in ("net-a", "net-b")]
@@ -177,7 +180,7 @@ def check_version(user, updated=False, version=""):
     require(view["status"] == "ready" and view["version"] and not view["incomplete"], "完整对照组未发布")
     data = view["result"]
     t, a = data["transaction_stats"], data["alert_stats"]
-    require((t["transactions"], t["requests"], t["calls"], t["errors"], t["rate"]) == (4, 3, 3, 1, 0.05),
+    require((t["transactions"], t["requests"], t["calls"], t["confirmed_calls"], t["errors"], t["rate"]) == (4, 3, 3, 1, 1, 0.05),
             "多点重复计入请求、调用或错误")
     expected = (3, 0, 1 / 3, 300, 480) if updated else (2, 1, 0.5, 120, 480)
     require((t["responses"], t["missing"], t["error_ratio"], t["p50_ms"], t["p95_ms"]) == expected,
@@ -208,6 +211,7 @@ def check_access(east, reviewer, version):
     read(reviewer, 410, version=version)
     read(reviewer, 403, native_id="T2")
     hidden = read(reviewer)
+    require(hidden["result"]["transaction_stats"]["confirmed_calls"] == 1, "隐藏来源原件时改变了多点确认数")
     read(reviewer, 403, version=hidden["version"], export="transactions")
     read(reviewer, 403, version=hidden["version"], export="alerts", export_scope="all")
     for row in hidden["result"]["transactions"] + hidden["result"]["alerts"]:
@@ -218,10 +222,12 @@ def check_access(east, reviewer, version):
     require((a["deliveries"], a["retries"], a["copies"], a["findings"]) == (5, 1, 1, 4), "首次接收未保留时间未知线索")
     page = read(east, version=version, tx_page=2, limit=1, export="transactions")
     require("inputs" not in page and len(page["result"]["transactions"]) == 1 and not page["result"]["alerts"] and
-            page["query"]["tx_page"] == "2" and page["result"]["transaction_stats"]["requests"] == 3,
+            page["query"]["tx_page"] == "2" and page["result"]["transaction_stats"]["requests"] == 3 and
+            page["result"]["transaction_stats"]["confirmed_calls"] == 1,
             "事务导出未按指定页或混入告警")
     page = read(east, version=version, alert_page=2, limit=1, export="alerts")
-    require(len(page["result"]["alerts"]) == 1 and not page["result"]["transactions"], "告警导出未按指定页或混入事务")
+    require(len(page["result"]["alerts"]) == 1 and not page["result"]["transactions"]
+            and page["result"]["transaction_stats"]["confirmed_calls"] == 0, "告警导出未按指定页或混入事务")
     for kind, other in (("transactions", "alerts"), ("alerts", "transactions")):
         download = read(east, version=version, clock="received", export=kind, export_scope="all")
         require("inputs" not in download and download["version"] == version
@@ -229,7 +235,7 @@ def check_access(east, reviewer, version):
                 and download["result"][kind] == all_rows[kind] and not download["result"][other]
                 and not download["result"]["trend"], "整份导出更换范围、夹带资料或漏行")
     empty = read(east, version=version, service="unknown")["result"]["transaction_stats"]
-    require(empty["error_ratio"] is None and empty["p95_ms"] is None, "空统计返回了比例或时长")
+    require(empty["confirmed_calls"] == 0 and empty["error_ratio"] is None and empty["p95_ms"] is None, "空统计返回了比例或时长")
 
 
 def check_operations(east, reviewer, version):
@@ -321,7 +327,8 @@ def check_adapter(clients, east, worker, writer):
             submit(clients, event)
     run(writer, *worker)
     result = read(east, clock="received", native_id="a" * 64)["result"]
-    require(len(result["transactions"]) == 1, "未能配对同一来源的请求和响应")
+    require(len(result["transactions"]) == 1 and result["transaction_stats"]["confirmed_calls"] == 0,
+            "同一来源的请求和响应未配对或误计为多点确认")
     row = result["transactions"][0]
     require(row["request_metadata"]["wire_body_bytes"] == 18 and row["response_metadata"]["wire_body_bytes"] == 33
             and row["duration_ms"] is None and row["request_bytes"] is None and row["response_bytes"] is None,
@@ -458,7 +465,8 @@ def check_incremental(env, clients, east, admin, target, worker, writer, roles):
     second, rebuilt, size = current_segments(env)
     require(second > first and rebuilt == 1 and size == base + 2, "未到达的事务影响独立告警的重算范围")
     prior = read(east, **WINDOW, business="join")
-    require(prior["result"]["alert_stats"]["incidents"] == 0, "单一告警提前成案")
+    require(prior["result"]["alert_stats"]["incidents"] == 0
+            and prior["result"]["transaction_stats"]["confirmed_calls"] == 0, "单一来源提前成案或被计为多点确认")
     submit(clients, left)
     run(writer, *worker)
     linked, rebuilt, size = current_segments(env)
@@ -476,7 +484,8 @@ def check_incremental(env, clients, east, admin, target, worker, writer, roles):
     data = current["result"]
     require(rebuilt == 4 and size == base + 4 and complete.intersection(linked) == original
             and data["alert_stats"]["calls"] == data["alert_stats"]["incidents"] == 1
-            and data["transaction_stats"]["calls"] == data["transaction_stats"]["retries"] == 1,
+            and data["transaction_stats"]["calls"] == data["transaction_stats"]["confirmed_calls"]
+            == data["transaction_stats"]["retries"] == 1,
             "新事务、跨产品调用或重投导致重复计量")
     require(read(east, version=prior["version"], **WINDOW, business="join")["result"] == prior["result"],
             "跨片合并污染了旧版")
@@ -504,10 +513,11 @@ def check_incremental(env, clients, east, admin, target, worker, writer, roles):
 
 
 def check_revoke(env, work, config, passwords, policy, clients, web, east, worker, writer, receipts, mapping_receipts):
-    """撤掉一个事务来源，拒绝原版本及失效映射。重新启用并核准时也不得复活旧许可下的回执。"""
+    """撤掉一个事务来源及另一个独立的检测来源，拒绝原版本及失效映射。重新授权时也不得复活旧许可的回执。"""
     source = next(item for item in config["sources"] if item["id"] == "net-b")
+    detection = next(item for item in config["sources"] if item["id"] == "host-detection")
     previous = read(east)["version"]
-    source["state"] = "disabled"
+    source["state"] = detection["state"] = "disabled"
     config["expected_revision"] += 1
     run(env, "configure", write(work, "access.json", config), data={})
     read(east, 401)
@@ -516,22 +526,24 @@ def check_revoke(env, work, config, passwords, policy, clients, web, east, worke
     require(read(east)["status"] == "unavailable", "撤权后复用了包含旧来源的汇总")
     run(writer, *worker)
     view = read(east, clock="received")
-    require(view["incomplete"] and not any(item["source"] == "net-b" for key in ("transactions", "alerts")
+    require(view["incomplete"] and not any(item["source"] in ("net-b", "host-detection") for key in ("transactions", "alerts")
                                            for item in view["result"][key]), "撤权后明细仍含旧来源")
-    require(view["result"]["alert_stats"]["incidents"] == 0, "撤权后双来源门槛仍被满足")
-    require(not any(row["source"] == "net-b" or row["source"] == "edge-gw" and row["category"] == "mapping.observed"
+    require(view["result"]["alert_stats"]["incidents"] == view["result"]["transaction_stats"]["confirmed_calls"] == 0,
+            "撤权后仍按两来源成案或确认同一次调用")
+    require(not any(row["source"] in ("net-b", "host-detection") or row["source"] == "edge-gw" and row["category"] == "mapping.observed"
                     and row["online"] > 0 for row in view["inputs"]), "接收进度泄露已撤销的来源或映射")
     require(any(row["source"] == "edge-gw" and row["category"] == "alert.observed" and row["online"] == 2
                 for row in view["inputs"]), "撤销映射端点误伤了同网关无关的独立告警")
     progress(clients, mapping_receipts[-1], 404)
     require(progress(clients, mapping_receipts[1]) == "published", "无关监听被一并移除")
-    source["state"] = "active"
+    source["state"] = detection["state"] = "active"
     config["expected_revision"] += 1
     run(env, "configure", write(work, "access.json", config), data={})
     policy["rule"]["revision"] += 1
     run(env, "analysis-configure", "-file", write(work, "policy.json", policy))
     negotiate(clients, policy)
     progress(clients, receipts["B9"], 404)
+    progress(clients, receipts["nsm"], 404)
     submit(clients, fixture("events")["events"][3], 403)
     run(writer, *worker)
     progress(clients, mapping_receipts[-1], 404)
@@ -586,7 +598,7 @@ def preview_orders(env, policy, clients, writer, worker, web):
     input("按回车补交缺少的响应 ")
     submit(clients, fixture("late")["events"][0])
     run(writer, *worker)
-    input("请在工作台刷新，核对中位数变为 300 毫秒。按回车结束并清理试用数据 ")
+    input("请刷新并核对中位数变为 300 毫秒。按回车载入 NSM 和 NDR-NG 的合成联查样例 ")
 
 
 def analysis_test(env, roles, work, serve, browser, contract, recovery, capacity, preview, offline):
@@ -594,7 +606,7 @@ def analysis_test(env, roles, work, serve, browser, contract, recovery, capacity
     policy = fixture("config")
     require(policy["rule"] == fixture("rule"), "分析示例与算法测试的规则不一致")
     products = {"net-a": "ndr-ng", "net-b": "nta", "edge-gw": "vpp-segw", "host-east": "host-lab",
-                "ips-east": "vpp-ips"}
+                "ips-east": "vpp-ips", "host-nsm": "nsm", "host-detection": "nsm"}
     args = certificates(work, tuple(products))
     config, passwords = initial_config(env, work, products, capacity, preview)
     enterprise = config["enterprise_id"]
@@ -606,6 +618,10 @@ def analysis_test(env, roles, work, serve, browser, contract, recovery, capacity
         clients = {name: product_client(port, work, name, contract) for name in products}
         if preview:
             preview_orders(env, policy, clients, writer, worker, web)
+            from analysis_sync_check import preview_joint
+            preview_joint(env, work, port, policy, clients, login(web, config, passwords, "east-user"), worker, writer)
+            print("刷新告警分析，在筛选中将对象填为 orders-api。打开签名告警，查看成案告警和主机监听线索。")
+            input("按回车结束并清理本次试用数据 ")
             return
         east = login(web, config, passwords, "east-user", contract)
         reviewer = login(web, config, passwords, "reviewer", contract)
@@ -686,10 +702,12 @@ def analysis_test(env, roles, work, serve, browser, contract, recovery, capacity
             from analysis_capacity import measure
             measure(env, roles, clients, east, reviewer, worker, writer)
         from analysis_sync_check import check_sync
-        check_sync(env, work, port, policy, clients, east, worker, writer, contract)
+        listener_query, receipts["nsm"] = check_sync(env, work, port, policy, clients, east, reviewer, worker, writer, contract)
         if browser:
             subprocess.run(["node", "scripts/analysis.cjs"], cwd=ROOT, check=True, timeout=120,
                            input=json.dumps({"port": web, "enterprise": enterprise, "passwords": passwords, "syncOnly": True}).encode())
+        from analysis_listeners import check_listener_renewal
+        check_listener_renewal(env, work, port, east, listener_query)
         east = check_revoke(env, work, config, passwords, policy, clients, web, east, worker, writer, receipts, mapping_receipts)
         check_cleanup(env, work, admin, roles, target, worker, writer, clients, receipts, east)
         if recovery:

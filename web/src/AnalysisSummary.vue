@@ -14,8 +14,14 @@ const prior = computed(() => props.previous && measures(props.previous))
 // 主数值与样本说明分开，便于按同一含义对照前一时段。
 interface Measure {
     title: string          // 统计对象或指标名。
-    value: string | number // 已带单位的值，分母无效时注明不适用。
+    value: string | number // 数值或百分比，分母无效时注明不适用。
+    unit?: string          // 时长单位单独排版，避免在窄列中拆字。
     note: string           // 当前样本、排除项或计数条件。
+}
+
+// 无有效样本时不附单位，零耗时仍是有效数值。
+function duration(ms: number | null) {
+    return ms == null ? { value: '不适用' } : { value: amount(ms), unit: '毫秒' }
 }
 
 // 条件或版本变化后重新读取后端汇总，不相加多个来源或用当前页推算总量。
@@ -33,15 +39,15 @@ function measures(data: Result): Measure[] {
     const t = data.transaction_stats
     const rateHint = props.received ? '接收时间不用于计算请求速率' : t.requests ? '指定请求时段后可查速率' : '无可计请求，速率不适用'
     return [
-        { title: '已核实调用', value: t.calls, note: `${t.transactions} 笔来源事务 · ${t.unmatched} 笔未归属` },
+        { title: '计入统计的调用', value: t.calls, note: `其中 ${t.confirmed_calls} 次经多点确认` },
         { title: '主观察点请求', value: t.requests, note: t.rate == null ? rateHint : amount(t.rate, '次/秒') },
         {
             title: '协议错误比例',
             value: t.error_ratio == null ? '不适用' : t.error_ratio.toLocaleString('zh-CN', { style: 'percent', maximumFractionDigits: 2 }),
             note: `5xx 响应 ${t.errors} / 可判 ${t.responses}`,
         },
-        { title: '耗时中位数', value: t.p50_ms == null ? '不适用' : amount(t.p50_ms, '毫秒'), note: `${t.durations} 个有效样本` },
-        { title: '第 95 百分位', value: t.p95_ms == null ? '不适用' : amount(t.p95_ms, '毫秒'), note: `主观察点 ${t.missing} 笔缺侧` },
+        { title: '耗时中位数', ...duration(t.p50_ms), note: `${t.durations} 个有效样本` },
+        { title: '第 95 百分位', ...duration(t.p95_ms), note: `主观察点 ${t.missing} 笔缺侧` },
     ]
 }
 </script>
@@ -51,9 +57,9 @@ function measures(data: Result): Measure[] {
         <dl>
             <div v-for="(metric, index) in measures(current)" :key="metric.title">
                 <dt>{{ metric.title }}</dt>
-                <dd>{{ metric.value }}</dd>
+                <dd>{{ metric.value }}<span v-if="metric.unit" class="unit">{{ ' ' + metric.unit }}</span></dd>
                 <dd class="caption">{{ metric.note }}</dd>
-                <dd class="caption prior" v-if="prior">前期 {{ prior[index].value }}</dd>
+                <dd class="caption prior" v-if="prior">前期 {{ prior[index].value }}<span v-if="prior[index].unit">{{ ' ' + prior[index].unit }}</span></dd>
             </div>
         </dl>
         <p v-if="section === 'alerts' && received" class="caption receipt">
@@ -63,12 +69,13 @@ function measures(data: Result): Measure[] {
         <details v-if="section === 'transactions'">
             <summary>
                 {{ current.transaction_stats.observations }} 份观察 · {{ current.transaction_stats.retries }} 次重投 ·
+                {{ current.transaction_stats.transactions }} 笔来源事务 · {{ current.transaction_stats.unmatched }} 笔未归属 ·
                 {{ current.transaction_stats.candidates }} 笔候选 · {{ current.transaction_stats.conflicts }} 笔冲突
                 <span>查看字节与统计口径</span>
             </summary>
             <p>请求 {{ amount(current.transaction_stats.request_bytes, '字节') }}（{{ current.transaction_stats.request_samples }} 个样本） ·
                 响应 {{ amount(current.transaction_stats.response_bytes, '字节') }}（{{ current.transaction_stats.response_samples }} 个样本）</p>
-            <p>调用按主观察点有效请求或已核实的跨产品关系去重，未归属与候选可能重合。请求、响应、字节、耗时按主观察点计，缺侧不推断失败，无效时长不计入百分位。采样比例未提供，不能外推全量。</p>
+            <p>调用按主观察点有效请求或已核实的多点关系去重。多点确认沿用当前版本的关联结论，筛选后只显示一端时仍计入。未归属与候选可能重合。请求、响应、字节、耗时按主观察点计，缺侧不推断失败，无效时长不计入百分位。采样比例未提供，不能外推全量。</p>
         </details>
     </section>
 </template>
@@ -84,6 +91,7 @@ function measures(data: Result): Measure[] {
 .counts dl div {
     padding: 0 17px;
     overflow-wrap: anywhere;
+    container-type: inline-size;
 }
 
 .counts dl div + div {
@@ -95,6 +103,16 @@ dd:not(.caption) {
     font-size: clamp(21px, 1.8vw, 27px);
     font-variant-numeric: tabular-nums;
     margin: 3px 0;
+}
+
+dd:has(.unit) {
+    font-size: clamp(17px, 12cqi, 27px);
+}
+
+.unit {
+    font-size: max(13px, 0.65em);
+    font-weight: 500;
+    white-space: nowrap;
 }
 
 .caption {

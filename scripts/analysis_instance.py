@@ -125,8 +125,8 @@ def clickhouse(binary):
         server = instance.enter_context(service(program, work, roles))
 
         @contextmanager
-        def offline():
-            """模拟已提交后进程突然中断。只操作本轮直接创建的子进程，保留同一目录供重启核对。"""
+        def offline(*, restart=True):
+            """中断本次实例。缺省在原目录重启，验证分析库丢失时由外层直接回收目录。"""
             nonlocal server
             if server.poll() is not None:
                 raise RuntimeError("演练前临时 ClickHouse 已退出")
@@ -135,6 +135,7 @@ def clickhouse(binary):
             server.wait(timeout=30)
             instance.close()
             yield
-            server = instance.enter_context(service(program, work, roles))
+            if restart:
+                server = instance.enter_context(service(program, work, roles))
 
         yield roles, offline

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -288,7 +289,43 @@ func (d drill) checkClaim(worker context.Context, until time.Time, want error) {
 	}
 }
 
-// TestRecoveryLifecycle 在独占空库核对处理权、授权和知识的原子隔离及失败回滚，结束后由外层演练回收。
+// seedWebhook 模拟另一企业在备份中保留一个本地和一个网络目标。只写合成编号，不持有任何外部连接材料。
+func (d drill) seedWebhook(enterprise string) {
+	d.t.Helper()
+	_, err := d.pool.Exec(d.ctx, `WITH seeded AS (
+        INSERT INTO security_platform.operation_domains(enterprise_id,domain_id,state)
+        VALUES ($1,'east-prod','{"rule_revision":1,"policy":{"revision":3,"targets":[
+            {"id":"local","mode":"ok"},{"id":"desk","mode":"webhook","webhook_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+        ]}}') RETURNING enterprise_id,domain_id,state->'policy' AS policy
+    ), recorded AS (
+        INSERT INTO security_platform.operation_history(enterprise_id,domain_id,kind,object_id,revision,actor,action,reason,body)
+        SELECT enterprise_id,domain_id,'policy','local',3,'fixture','configure','合成审批',policy FROM seeded
+    )
+    INSERT INTO security_platform.operation_deliveries(enterprise_id,domain_id,case_id,revision,target_id,recipient,
+        webhook_sha256,webhook_access_revision)
+    SELECT enterprise_id,domain_id,'case-old',1,'desk','agent',policy#>>'{targets,1,webhook_sha256}',1 FROM seeded`, enterprise)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+}
+
+// checkWebhook 核对恢复时仅停用真实目标，并且保留原始审批、关联规则、历史通知和本地替身。
+func (d drill) checkWebhook(enterprise string) {
+	d.t.Helper()
+	var isolated bool
+	err := d.pool.QueryRow(d.ctx, `SELECT (state#>>'{policy,revision}'='4' AND state->>'rule_revision'='1'
+        AND state#>>'{policy,targets,0,mode}'='ok' AND state#>>'{policy,targets,1,mode}'='off'
+        AND state#>'{policy,targets,1,webhook_sha256}' IS NULL
+        AND EXISTS(SELECT FROM security_platform.operation_deliveries WHERE enterprise_id=$1 AND status='unknown' AND webhook_revoked)
+        AND EXISTS(SELECT FROM security_platform.operation_history WHERE enterprise_id=$1 AND revision=3 AND body#>>'{targets,1,mode}'='webhook')
+        AND EXISTS(SELECT FROM security_platform.operation_history WHERE enterprise_id=$1 AND revision=4 AND body=state->'policy'))
+        FROM security_platform.operation_domains WHERE enterprise_id=$1 AND domain_id='east-prod'`, enterprise).Scan(&isolated)
+	if err != nil || !isolated {
+		d.t.Fatalf("隔离后仍使用旧目标、丢失历史或影响本地替身 %v", err)
+	}
+}
+
+// TestRecoveryLifecycle 在独占空库核对处理权、授权、网络通知和知识的原子隔离及失败回滚，结束后由外层演练回收。
 func TestRecoveryLifecycle(t *testing.T) {
 	dsn := os.Getenv("SP_TEST_RECOVERY_DATABASE_URL")
 	if dsn == "" {
@@ -330,6 +367,7 @@ func TestRecoveryLifecycle(t *testing.T) {
 	}
 	d.seedJob(config.EnterpriseID)
 	d.seedCatalog(config.EnterpriseID)
+	d.seedWebhook(other.EnterpriseID)
 	previous := d.inspect()
 	worker := d.bind("worker")
 	// 模拟旧进程刚领取任务即失去联系。未决总量不变，但尝试号改变必须阻止沿用旧摘要。
@@ -346,6 +384,9 @@ func TestRecoveryLifecycle(t *testing.T) {
 	replacement := d.bind("worker")
 	d.checkClaim(replacement, until, nil)
 	d.rejectAudit(switched)
+	if switched.WebhookTargets != 1 || switched.Notifications != 1 {
+		t.Fatal("正常换主错误停用网络目标或丢失未决投递")
+	}
 
 	// 模拟同名且数据库内部编号相同的异集群副本。只在专用库改变合成绑定，不操作其他集群。
 	_, err = pool.Exec(ctx, `UPDATE security_platform.service_control
@@ -368,11 +409,21 @@ func TestRecoveryLifecycle(t *testing.T) {
 	// 隔离后两家企业均须重新提交授权，核对一家不能代表另一家。
 	locked := d.advance(unbound, "freeze", "locked")
 	d.checkCatalog(config.EnterpriseID)
+	d.checkWebhook(other.EnterpriseID)
+	if locked.WebhookTargets != 0 || locked.Notifications != 1 {
+		t.Fatal("隔离后网络目标或通知清单不符")
+	}
 	if _, err := control.Bind(ctx, pool, "serve"); !errors.Is(err, control.ErrClosed) || locked.Verified {
 		t.Fatalf("隔离状态错误地开放查询 %v", err)
 	}
 	for i, c := range []access.Config{config, other} {
 		c.ExpectedRevision = locked.Revisions[c.EnterpriseID]
+		// 第一家企业重新授权收件人，后续核对网络批准时排除账号不可用的影响。
+		if i == 0 {
+			c.Users = []access.User{{ID: "recipient", Name: "测试值班员", State: "active", Role: "operator",
+				Domains: []string{"east-prod"}, Permissions: []string{"incidents.read"}}}
+			c.Passwords = map[string]string{"recipient": "test-recovery-only"}
+		}
 		if _, err := access.Configure(d.bind("configure"), pool, c); err != nil {
 			t.Fatal(err)
 		}
@@ -394,20 +445,35 @@ func TestRecoveryLifecycle(t *testing.T) {
 		t.Fatal("接入阶段仍允许上一步的进程继续服务")
 	}
 	d.checkClaim(d.bind("integration"), until, control.ErrClosed)
-	// 恢复接入后准许按域导入运营资料。更新来源策略不增加通知或待核验数量，仍须重新核对。
-	operator := d.bind("import")
+	// 同一收件人的本地与网络目标使用相同审批资料。恢复接入只准本地目标，拒绝整批后修订应仍可使用。
+	local := operations.Target{ID: "local", Recipient: "recipient", Mode: "ok", MaxAttempts: 1, RetrySeconds: 1}
+	webhook := operations.Target{ID: "desk", Recipient: "recipient", Mode: "webhook", MaxAttempts: 1, RetrySeconds: 1,
+		WebhookSHA256: strings.Repeat("a", 64)}
 	batch := operations.Batch{EnterpriseID: config.EnterpriseID, Domain: "east-prod", Policy: &operations.Policy{
 		Revision: 1, WindowSeconds: 60, Minimum: 1, Sources: []operations.Source{{ID: "fixture", Kind: "local", Available: true}},
 	}}
-	err = access.WithOperator(operator, pool, config.EnterpriseID, "import.operations", "batch", func(tx pgx.Tx) error {
-		return operations.Import(operator, tx, batch)
-	})
-	if err != nil {
+	// 每次重新绑定本阶段的处理权，经过与管理命令相同的导入和审计事务。
+	configure := func(targets ...operations.Target) error {
+		operator := d.bind("import")
+		batch.Policy.Targets = targets
+		return access.WithOperator(operator, pool, config.EnterpriseID, "import.operations", "batch", func(tx pgx.Tx) error {
+			return operations.Import(operator, tx, batch)
+		})
+	}
+	if err := configure(local, webhook); !errors.Is(err, control.ErrClosed) || d.inspect().WebhookTargets != 0 {
+		t.Fatalf("恢复接入时提前批准了网络目标或未按处理权拒绝 %v", err)
+	}
+	if err := configure(local); err != nil {
 		t.Fatal(err)
 	}
+	// 更新来源策略不增加通知或待核验数量，仍须重新核对。
 	if _, err := Apply(ctx, pool, instruction(ingest, "open")); !errors.Is(err, access.ErrConflict) {
 		t.Fatalf("更新运营设置后仍可沿用原清单开放后台 %v", err)
 	}
 	d.advance(d.inspect(), "open", "open")
+	batch.Policy.Revision++
+	if err := configure(local, webhook); err != nil || d.inspect().WebhookTargets != 1 {
+		t.Fatalf("恢复开放后重新批准网络目标失败 %v", err)
+	}
 	d.checkClaim(d.bind("worker"), until, nil)
 }

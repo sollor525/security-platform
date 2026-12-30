@@ -42,7 +42,7 @@ type Case struct {
 	Escalated     bool       `json:"escalated"`                // 已记录升级，不扩大处置权限。
 }
 
-// Callback 由本地受信替身提供，只允许确认一项已绑定的通知。
+// Callback 用于人工核对，只允许确认一项已绑定的通知，不接受工单修改指令。
 type Callback struct {
 	ID         string `json:"id"`          // 目标内唯一回执号。
 	DeliveryID string `json:"delivery_id"` // 已发送的通知号。
@@ -51,12 +51,13 @@ type Callback struct {
 	Revision   int64  `json:"revision"`    // 通知对应的原工单修订。
 }
 
-// Delivery 返回已授权的通知结果。替身确认送达不表示阅读或处置。
+// Delivery 返回已授权的通知结果。通道确认送达不表示阅读或处置。
 type Delivery struct {
-	ID       string   `json:"id"`        // 仅用于本地查单和对账。
+	ID       string   `json:"id"`        // 稳定的投递号，每次重试和对账沿用。
 	CaseID   string   `json:"case_id"`   // 关联工单。
 	Revision int64    `json:"revision"`  // 对应的工单修订。
-	TargetID string   `json:"target_id"` // 独立通知通道。
+	TargetID string   `json:"target_id"` // 原通知目标。
+	Channel  string   `json:"channel"`   // 创建待办时的通道，local 为本地替身，webhook 为独立 HTTPS 接收端。
 	Status   string   `json:"status"`    // pending、delivered、failed、cancelled、unknown、confirmed。
 	Attempts int      `json:"attempts"`  // 包括临时失败在内的尝试总数。
 	Results  []string `json:"results"`   // 每次尝试的固定结果，按先后排列。

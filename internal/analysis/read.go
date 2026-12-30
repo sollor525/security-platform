@@ -28,6 +28,7 @@ type InputStatus struct {
 	Source         string      `json:"source"`           // 已授权的产品实例号。
 	Sensor         string      `json:"sensor"`           // 本次批准的观察点。
 	Category       string      `json:"category"`         // 事务、告警或映射之一。
+	Product        string      `json:"product"`          // 当前许可登记的产品种类，不能根据来源名称猜测。
 	ProductVersion string      `json:"product_version"`  // 该观察点当前获准的来源版本。
 	Agreed         bool        `json:"agreed"`           // 是否已经按当前设置协商，重投不能补做协商。
 	LastReceived   *time.Time  `json:"last_received_at"` // 在线原件中最后的首次受理时间，缺少时为空。
@@ -144,7 +145,7 @@ func (v visibility) progress(ctx context.Context, tx pgx.Tx, out *View) error {
 			out.PrimarySource, out.PrimarySensor = g.Source, g.Sensor
 		}
 		for _, cat := range g.Categories {
-			out.Inputs = append(out.Inputs, InputStatus{Source: g.Source, Sensor: g.Sensor, Category: cat, ProductVersion: g.Version})
+			out.Inputs = append(out.Inputs, InputStatus{Source: g.Source, Sensor: g.Sensor, Category: cat, Product: g.Product, ProductVersion: g.Version})
 			sources = append(sources, g.Source)
 			sensors = append(sensors, g.Sensor)
 			categories = append(categories, cat)

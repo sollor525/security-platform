@@ -12,13 +12,22 @@ const password = ref('')
 const loading = ref(true)
 const busy = ref(false)
 const error = ref('')
-const loginPage = ref(location.hash === '#login')
+// 页面只知道已启用的入口，授权地址由本机服务为这一次跳转单独签发。
+interface Methods {
+    oidc: boolean  // 企业单点登录可用。
+    ldaps: boolean // 企业目录登录可用。
+}
+
+const methods = ref<Methods>({ oidc: false, ldaps: false })
+const directory = ref(false)
+const loginPage = ref(location.hash === '#login' || location.hash === '#login-failed')
 const channel = new BroadcastChannel('sp-session')
 const heading = computed(() => loginPage.value ? '登录工作台' : '运行状态')
 
 // 匿名入口只允许两个页面。URL 中不保留企业、人员、对象编号或查询内容。
 function navigate(login: boolean) {
     loginPage.value = login
+    directory.value = false
     password.value = ''
     error.value = ''
     history.replaceState(null, '', login ? '#login' : location.pathname)
@@ -46,13 +55,44 @@ function expire() {
 async function restore() {
     loading.value = true
     try {
-        const saved = await api<Scope | null>('/bootstrap')
+        const returned = location.hash
+        const [saved, enabled] = await Promise.all([api<Scope | null>('/bootstrap'), api<Methods>('/identity')])
+        methods.value = enabled
         replaceScope(saved)
-        if (!saved) navigate(loginPage.value)
+        if (!saved) navigate(loginPage.value || returned === '#signed-in')
+        if (returned === '#login-failed' || returned === '#signed-in' && !saved) {
+            error.value = '单点登录未完成，请重新登录或联系管理员核对账号授权。'
+        }
+        if (saved && returned === '#signed-in') channel.postMessage('changed')
     } catch (reason) {
         if (!(reason instanceof DOMException && reason.name === 'AbortError')) error.value = message(reason)
     } finally {
         loading.value = false
+    }
+}
+
+// 改变登录方式时销毁口令输入，防止把本地登录材料转交企业目录。
+function chooseDirectory(selected: boolean) {
+    if (selected === directory.value) return
+    principal.value = ''
+    password.value = ''
+    error.value = ''
+    directory.value = selected
+}
+
+// 只允许由本机提供已登记的 HTTPS 授权地址。回调在服务端核验，页面不接收授权码。
+async function singleSignOn() {
+    if (busy.value || !methods.value.oidc) return
+    busy.value = true
+    password.value = ''
+    error.value = ''
+    try {
+        const { url } = await api<{ url: string }>('/identity/start', { method: 'POST', body: '{}' })
+        if (new URL(url).protocol !== 'https:') throw new Error()
+        location.assign(url)
+    } catch (reason) {
+        busy.value = false
+        error.value = reason instanceof APIError ? message(reason) : '无法打开单点登录，请核对身份配置。'
     }
 }
 
@@ -62,7 +102,7 @@ async function login() {
     busy.value = true
     error.value = ''
     try {
-        const next = await api<Scope>('/login', {
+        const next = await api<Scope>(directory.value ? '/identity/directory' : '/login', {
             method: 'POST',
             body: JSON.stringify({ enterprise_id: enterprise.value.trim(), principal_id: principal.value.trim(), password: password.value }),
         })
@@ -101,9 +141,11 @@ function leave(event: PageTransitionEvent) {
     loading.value = true
 }
 
-// 浏览器从历史缓存重新显示本页时没有普通的首次挂载过程。
+// 企业登录中途后退时，缓存页仍记着上次跳转。先释放登录按钮，再重新核实会话。
 function resume(event: PageTransitionEvent) {
-    if (event.persisted) void restore()
+    if (!event.persisted) return
+    busy.value = false
+    void restore()
 }
 
 onMounted(() => {
@@ -128,11 +170,18 @@ onBeforeUnmount(() => {
         <form class="login-form" @submit.prevent="login">
             <div class="brand"><ShieldCheck aria-hidden="true" />统一安全运营平台</div>
             <h1>登录工作台</h1>
+            <div v-if="methods.ldaps" role="group" aria-label="账号类型" class="login-method">
+                <button type="button" :disabled="busy" :aria-pressed="!directory" @click="chooseDirectory(false)">本地账号</button>
+                <button type="button" :disabled="busy" :aria-pressed="directory" @click="chooseDirectory(true)">企业目录</button>
+            </div>
             <label>企业编号<input v-model="enterprise" required autocomplete="organization" placeholder="企业唯一编号" maxlength="36"></label>
-            <label>账号<input v-model="principal" required autocomplete="username" placeholder="本地账号" maxlength="128"></label>
-            <label>口令<input v-model="password" required type="password" autocomplete="current-password" maxlength="72" placeholder="请输入口令"></label>
+            <label>账号<input :key="directory ? 'directory-id' : 'local-id'" v-model="principal" required autocomplete="username" :placeholder="directory ? '已绑定的目录账号' : '本地账号'" maxlength="128"></label>
+            <label>口令<input :key="directory ? 'directory-secret' : 'local-secret'" v-model="password" required type="password" autocomplete="current-password" :maxlength="directory ? 4096 : 72" :placeholder="directory ? '请输入目录口令' : '请输入口令'"></label>
             <p v-if="error" role="alert">{{ error }}</p>
             <button type="submit" class="primary" :disabled="busy">{{ busy ? '正在核对' : '登录' }}<ArrowRight /></button>
+            <button v-if="methods.oidc" type="button" class="single-sign-on" :disabled="busy" @click="singleSignOn">
+                <ShieldCheck aria-hidden="true" />企业单点登录
+            </button>
             <button type="button" class="link" :disabled="busy" @click="navigate(false)"><ArrowLeft />返回运行状态</button>
         </form>
     </main>

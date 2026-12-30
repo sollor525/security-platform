@@ -42,27 +42,23 @@ def utc(value):
     return datetime.fromisoformat(main + "." + decimal.ljust(6, "0")[:6] + "+00:00")
 
 
-def resources(database):
-    """仅读取当前脚本直接启动的两个平台子进程，数据库只统计本次临时实例的数据文件。"""
+def resources(database, measured):
+    """按本轮仍在运行的服务句柄采样。任一入口失效就中止，不把其他短命进程或缺失样本算进结果。"""
+    require(set(measured) == {"serve", "integration"}, "缺少本轮人员或产品入口")
     samples = {}
-    children = Path("/proc/thread-self/children")
-    if children.exists():
-        for child in children.read_text().split():
-            proc = Path("/proc") / child
-            if not (proc / "exe").samefile(PLATFORM):
-                continue
-            # 第二个参数是本次平台子命令。禁止输出其他命令行参数、环境变量或用户资料。
-            role = (proc / "cmdline").read_bytes().split(b"\0")[1].decode()
-            if role not in ("serve", "integration"):
-                continue
-            fields = (proc / "stat").read_text().split()
-            status = (proc / "status").read_text()
-            peak = re.search(r"VmHWM:\s+(\d+) kB", status)
-            samples[role] = {
-                "cpu_seconds": (int(fields[13]) + int(fields[14])) / os.sysconf("SC_CLK_TCK"),
-                "rss_kib": int(fields[23]) * os.sysconf("SC_PAGE_SIZE") // 1024,
-                "lifetime_peak_rss_kib": int(peak.group(1)) if peak else None,
-            }
+    for role, service in measured.items():
+        require(service.poll() is None, "采样时平台入口已退出")
+        proc = Path("/proc") / str(service.pid)
+        require((proc / "exe").samefile(PLATFORM), "采样程序与本次平台不一致")
+        # 只读资源统计，不遍历其他子进程，也不读取命令行和环境变量。
+        fields = (proc / "stat").read_text().split()
+        status = (proc / "status").read_text()
+        peak = re.search(r"VmHWM:\s+(\d+) kB", status)
+        samples[role] = {
+            "cpu_seconds": (int(fields[13]) + int(fields[14])) / os.sysconf("SC_CLK_TCK"),
+            "rss_kib": int(fields[23]) * os.sysconf("SC_PAGE_SIZE") // 1024,
+            "lifetime_peak_rss_kib": int(peak.group(1)) if peak else None,
+        }
     # 统计本次专用实例的 base 目录，包含全部测试库，不把预分配日志大小解释为业务行占用。
     base = database / "data" / "base"
     require(base.is_dir(), "无法核对本次数据库目录")
@@ -247,8 +243,8 @@ def write_measurement(report):
             temporary.unlink(missing_ok=True)
 
 
-def measure(env, port, service_port, work, config, passwords):
-    """只接收 smoke.py 当前上下文。任何越界、错误回执、漏发或浏览器不一致都中断，不生成通过记录。"""
+def measure(env, port, service_port, work, config, passwords, measured):
+    """只使用 smoke.py 交给本轮的服务句柄和临时实例。任何越界、错误回执、漏发或浏览器不一致都中断，不生成通过记录。"""
     local = re.fullmatch(r"host=(/tmp/sp-smoke-[^ ]+) port=5432 user=smoke sslmode=disable dbname=postgres",
                          env.get("SP_DATABASE_URL", ""))
     require(local is not None and all(isinstance(value, int) and 0 < value < 65536 for value in (port, service_port)),
@@ -260,7 +256,7 @@ def measure(env, port, service_port, work, config, passwords):
     tls.load_cert_chain(str(work / "client.pem"), str(work / "client.key"))
     product = Client(service_port, tls)
     started = time.perf_counter()
-    initial, old_size = resources(database)
+    initial, old_size = resources(database, measured)
     phases = {name: ingest(env, product, clients[0], name) for name in ("steady", "burst", "queued")}
     before = clients[0].call(BASE_QUERY)
     require(len(before["assets"]) == 1 and not before["relations"], "西区测量前置条件有变")
@@ -274,7 +270,7 @@ def measure(env, port, service_port, work, config, passwords):
     result = subprocess.run(["node", "scripts/measure.cjs"], cwd=ROOT, check=True, timeout=90,
                             input=json.dumps(browser_input).encode(), stdout=subprocess.PIPE)
     ui = json.loads(result.stdout)
-    final, new_size = resources(database)
+    final, new_size = resources(database, measured)
     for role, item in final.items():
         item["cpu_seconds"] = round(item["cpu_seconds"] - initial[role]["cpu_seconds"], 3)
     report = {

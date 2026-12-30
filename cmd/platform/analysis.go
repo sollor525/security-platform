@@ -18,7 +18,7 @@ import (
 func runWithAnalysis(ctx context.Context, pool *pgxpool.Pool, o options) error {
 	address, user, password := os.Getenv("SP_CLICKHOUSE_URL"), os.Getenv("SP_CLICKHOUSE_USER"), os.Getenv("SP_CLICKHOUSE_PASSWORD")
 	if o.command == "serve" && address == "" && user == "" && password == "" {
-		return console.Serve(ctx, o.addr, o.web, pool, nil)
+		return console.Serve(ctx, o.addr, o.web, o.identity, pool, nil)
 	}
 	if address == "" || user == "" {
 		return errors.New("请分别配置 SP_CLICKHOUSE_URL 和 SP_CLICKHOUSE_USER，口令通过 SP_CLICKHOUSE_PASSWORD 提供")
@@ -30,7 +30,7 @@ func runWithAnalysis(ctx context.Context, pool *pgxpool.Pool, o options) error {
 	defer client.Close()
 	switch o.command {
 	case "serve":
-		return console.Serve(ctx, o.addr, o.web, pool, client)
+		return console.Serve(ctx, o.addr, o.web, o.identity, pool, client)
 	case "analysis-init":
 		if err := client.Init(ctx); err != nil {
 			return operationError("创建或核对分析表", err)

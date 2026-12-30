@@ -17,18 +17,22 @@ from analysis_check import fixture
 from analysis_sandbox import running, sandbox
 
 
-def _reader(root):
-    """生成三个独立的临时测试身份，只有操作员的账号交给管理查询。其他口令不保留。"""
+def _reader(root, *, named_roles=True):
+    """只把本次操作员账号交给查询。使用分岗位版本时另建它要求的两个岗位，不保留其口令。"""
     import crypt
 
     users = []
     password = secrets.token_urlsafe(24)
     account = {"username": "test-operator", "password": password}
-    for role in ("system", "operator", "auditor"):
+    roles = ("system", "operator", "auditor") if named_roles else ("operator",)
+    for role in roles:
         value = password if role == "operator" else secrets.token_urlsafe(24)
         hashed = crypt.crypt(value, crypt.mksalt(crypt.METHOD_BLOWFISH, rounds=1024))
         require(hashed and hashed.startswith("$2"), "本机缺少生成临时 NDR-NG 账号散列的支持")
-        users.append({"username": "test-" + role, "password_hash": hashed, "role": role})
+        user = {"username": "test-" + role, "password_hash": hashed}
+        if named_roles:
+            user["role"] = role
+        users.append(user)
     # 账号文件只供本机适配器读取。管理进程只挂载含散列的配置和服务端临时证书。
     path = root / "reader.json"
     path.touch(mode=0o600)
@@ -44,23 +48,25 @@ def _reader(root):
     return path, "Basic " + token
 
 
+def management(port, tls, authorization, method, path, body=None):
+    """只读本次隔离管理进程中指定的单页，不跟随跳转，拒绝超限或非 JSON 响应。"""
+    headers = {"Authorization": authorization, "Connection": "close", "Content-Type": "application/json"}
+    with closing(http.client.HTTPSConnection("127.0.0.1", port, context=tls, timeout=5)) as client:
+        client.request(method, path, body, headers)
+        response = client.getresponse()
+        require(response.status == 200 and response.headers.get_content_type() == "application/json",
+                f"隔离 NDR-NG {method} 查询失败，HTTP {response.status}")
+        data = response.read((1 << 20) + 1)
+        require(len(data) <= 1 << 20, "隔离 NDR-NG 查询超出页面上限")
+        return json.loads(data)
+
+
 def _read(port, tls, authorization, start):
     """直连本次隔离进程的两个管理接口。只接收有界 JSON，查询错误时不打印外部正文。"""
-    result = []
     query = {"kind": "signature", "signature_id": "ndr:DEMO_ORDER", "release": "7", "limit": 100,
              "from": str(start), "to": str(time.time_ns())}
-    headers = {"Authorization": authorization, "Connection": "close", "Content-Type": "application/json"}
-    for method, path, body in (("GET", "/api/v1/ndr/transactions?limit=100", None),
-                               ("POST", "/api/v1/ndr/alerts/query", json.dumps(query))):
-        with closing(http.client.HTTPSConnection("127.0.0.1", port, context=tls, timeout=5)) as client:
-            client.request(method, path, body, headers)
-            response = client.getresponse()
-            require(response.status == 200 and response.headers.get_content_type() == "application/json",
-                    f"隔离 NDR-NG {method} 查询失败，HTTP {response.status}")
-            data = response.read((1 << 20) + 1)
-            require(len(data) <= 1 << 20, "隔离 NDR-NG 查询超出页面上限")
-            result.append(json.loads(data))
-    return result
+    return [management(port, tls, authorization, "GET", "/api/v1/ndr/transactions?limit=100"),
+            management(port, tls, authorization, "POST", "/api/v1/ndr/alerts/query", json.dumps(query))]
 
 
 def _seed(root):
@@ -84,7 +90,7 @@ def _seed(root):
             rule = dict(id="ndr:DEMO_ORDER", release="7", field="request.uri", transport="tls",
                         delivery_id=("c" if index == 0 else "d") * 48, txn_id=txn)
             # 仅在合成来源放置路径标记，用于确认适配器在本机剔除未获准的字段。
-            conn.execute(insert, (now, "alert", json.dumps({"ndr_rule": rule}), "/ndr-synthetic-only"))
+            conn.execute(insert, (now, "alert", json.dumps(dict(ndr_rule=rule, dst_ip="2001:db8::42", dst_port=443)), "/ndr-synthetic-only"))
 
 
 @contextmanager
@@ -115,7 +121,8 @@ def ndr_endpoint(work):
             require(ids == {"a" * 64, "b" * 64} and not transactions["next_before_id"]
                     and [row["state"] for row in transactions["transactions"]] == ["partial", "complete"]
                     and alerts["total"] == 2 and {row["ndr_rule"]["txn_id"] for row in alerts["items"]} == ids
-                    and all(row.get("uri") == "/ndr-synthetic-only" for row in alerts["items"]),
+                    and all(row.get("uri") == "/ndr-synthetic-only" and row.get("dst_ip") == "2001:db8::42"
+                            and row.get("dst_port") == 443 for row in alerts["items"]),
                     "隔离 NDR-NG 未按原生身份返回两笔事务和对应签名")
             source = fixture("ndr-ng/sync")["source"]
             epoch = "ndr-isolated"

@@ -178,6 +178,10 @@ func (s *ndrSource) queryAlerts(ctx context.Context, cur ndrCursor, h alertConti
 		if err != nil {
 			return empty, none, err
 		}
+		// 仅在签名与观察来源均通过核验后核对目标。目标缺口不改变同源告警和事务引用。
+		if !s.options.bindTarget(raw, item, event.Alert) {
+			gap(&page, "ndr_target_unverified")
+		}
 		page.Events = append(page.Events, event)
 	}
 	if p.Next != "" {

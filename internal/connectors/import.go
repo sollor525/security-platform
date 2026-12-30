@@ -65,7 +65,7 @@ func ImportPage(ctx context.Context, tx pgx.Tx, b ImportBatch) error {
 	if err != nil {
 		return err
 	}
-	if err := checkDomain(ctx, tx, s, b.Domain); err != nil {
+	if _, err := checkDomain(ctx, tx, s, b.Domain); err != nil {
 		return err
 	}
 

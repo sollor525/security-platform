@@ -35,6 +35,8 @@ EXAMPLES = {
     "examples/analysis/ndr-ng/config.json": "4e53f485c0a48294eacd06d7cc795765fd81db6ddd8cad8dd80e88c8d15dbf8e",
     "examples/analysis/ndr-ng/sync.json": "617cd26955e36d1bf80a388681c90dfa5d1184af42cb3c9dc7ea2bfed3402bc4",
     "examples/analysis/ndr-ng/transactions.json": "60da3624d041154c85855a263cc5eeb8f93a1385b5f5a6e477edc67e258fec93",
+    "examples/analysis/nsm/config.json": "5568c6e4b3d0e41c1d1de521559d60699783e564e43163a14f0c7707aec1211c",
+    "examples/analysis/nsm/events.json": "a26ff3646826f41436263f08927d2bd13d30a20a35efe5b850d440e35e06596c",
     "examples/analysis/vpp-ips/alerts.json": "46dad7778c2d8f2d276c3a5c4896729db26c2ffa2e96d6729bc02ddd9c56a4cc",
     "examples/analysis/vpp-ips/config.json": "555501bd684f36705ee6c1770420515024317c673ba85b7edef0dcc8ab88f7ee",
     "examples/analysis/vpp-segw/alerts.json": "4ab12e3d263a54f006286d47773c44a8a7ace05139b6fd85e7121e2a5ae7041e",
@@ -54,6 +56,8 @@ EXAMPLES = {
 
 # 许可证路径随模块名固定。新增运行依赖时先核对许可，再调整此处和相应检查。
 GO = {
+    "github.com/Azure/go-ntlmssp", "github.com/coreos/go-oidc/v3", "github.com/go-asn1-ber/asn1-ber",
+    "github.com/go-jose/go-jose/v4", "github.com/go-ldap/ldap/v3", "github.com/google/uuid", "golang.org/x/oauth2",
     "github.com/gorilla/websocket", "github.com/jackc/pgpassfile", "github.com/jackc/pgservicefile",
     "github.com/jackc/pgx/v5", "github.com/jackc/puddle/v2", "golang.org/x/crypto", "golang.org/x/sync",
     "golang.org/x/text",
@@ -61,9 +65,11 @@ GO = {
 FRONTEND = {"vue", "@vue/reactivity", "@vue/runtime-core", "@vue/runtime-dom", "@vue/shared", "@lucide/vue", "vite"}
 INPUTS = {*PROGRAMS, *WEB, *EXAMPLES, "docs/OFFLINE.md", "docs/openapi.json", "docs/analysis-openapi.json",
           "docs/ANALYSIS_ADAPTER.md", "docs/ANALYSIS_SYNC.md", "docs/ANALYSIS_NTA.md", "docs/ANALYSIS_SEGW.md",
-          "docs/ANALYSIS_IPS.md"}
+          "docs/ANALYSIS_IPS.md", "docs/ANALYSIS_NSM.md", "docs/IDENTITY_PROVIDER.md", "docs/WEBHOOK.md",
+          "docs/DEVICE.md", "docs/REQUESTS.md"}
 LICENSES = {name: f"licenses/{name}/LICENSE" for name in GO | FRONTEND | {"go"}}
-CONTENTS = INPUTS | set(LICENSES.values()) | {"VERSIONS.json", "SHA256SUMS"}
+NOTICES = {"github.com/coreos/go-oidc/v3": "licenses/github.com/coreos/go-oidc/v3/NOTICE"}
+CONTENTS = INPUTS | set(LICENSES.values()) | set(NOTICES.values()) | {"VERSIONS.json", "SHA256SUMS"}
 
 
 def require(condition, message):
@@ -124,7 +130,12 @@ def dependencies(files):
             versions[module] = version
     for name in GO:
         require(name in versions, f"缺少预期的 Go 依赖 {name}")
-        files[LICENSES[name]] = read(Path(env["GOMODCACHE"]) / f"{name}@{versions[name]}" / "LICENSE")
+        # Go 缓存把大写字母转成感叹号加小写，例如 Azure 对应 !azure。包内仍使用原始模块名。
+        cached = "".join("!" + c.lower() if c.isupper() else c for c in name)
+        folder = Path(env["GOMODCACHE"]) / f"{cached}@{versions[name]}"
+        files[LICENSES[name]] = read(folder / "LICENSE")
+        if name in NOTICES:
+            files[NOTICES[name]] = read(folder / "NOTICE")
 
     # Vue 运行模块、Lucide 图标和 Vite 注入的页面加载代码均随包提供本机许可。
     lock = json.loads(read(ROOT / "web/package-lock.json"))["packages"]

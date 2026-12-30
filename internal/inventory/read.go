@@ -45,6 +45,34 @@ func LastChange(ctx context.Context, tx pgx.Tx, s access.Scope, domain string) (
 	return stamp.UTC(), nil
 }
 
+// Review 还原同一时刻当时可见及截至本次查询补齐的两份台账。在读完两份资料前阻止增量发布，
+// 避免同一批写入在两次读取之间提交。调用方只应在短事务中使用，未来时点不允许回放。
+func Review(ctx context.Context, tx pgx.Tx, s access.Scope, domain string, at time.Time) (View, View, error) {
+	if domain == "" || at.IsZero() {
+		return View{}, View{}, access.ErrInvalid
+	}
+	if _, err := readDomains(s, domain); err != nil {
+		return View{}, View{}, err
+	}
+	if _, err := tx.Exec(ctx, `SELECT pg_catalog.pg_advisory_xact_lock_shared(
+        pg_catalog.hashtextextended('security_platform.inventory:' || $1::uuid::text,0))`, s.EnterpriseID); err != nil {
+		return View{}, View{}, fmt.Errorf("读取两个时点前锁定台账失败：%w", err)
+	}
+	now, err := dbTime(ctx, tx)
+	if err != nil {
+		return View{}, View{}, err
+	}
+	first, err := Read(ctx, tx, s, Query{Domain: domain, At: at})
+	if err != nil {
+		return View{}, View{}, err
+	}
+	second, err := Read(ctx, tx, s, Query{Domain: domain, At: at, KnownAt: now})
+	if err != nil {
+		return View{}, View{}, err
+	}
+	return first, second, nil
+}
+
 // Read 按当前权限生成一个时点的快照和可选的历史差异、业务影响。调用方在返回用户前复查授权修订。
 func Read(ctx context.Context, tx pgx.Tx, s access.Scope, q Query) (View, error) {
 	domains, err := readDomains(s, q.Domain)

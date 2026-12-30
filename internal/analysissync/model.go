@@ -13,7 +13,7 @@ import (
 type Config struct {
 	Declaration     analysis.Declaration `json:"declaration"`      // 平台批准的 2.0 只读声明，含产品版本和分析设置修订。
 	SourceEpoch     string               `json:"source_epoch"`     // 已核对的来源生产周期，来源换库后不可复用。
-	Source          json.RawMessage      `json:"source"`           // 产品专用读取参数，只允许引用外部授权文件。
+	Source          json.RawMessage      `json:"source"`           // 产品专用只读参数或离线页许可，账号和密钥须使用独立文件。
 	Destination     Destination          `json:"destination"`      // 双向证书平台入口。
 	StateDir        string               `json:"state_dir"`        // 本机独占断点目录，只属于此份配置。
 	IntervalSeconds int                  `json:"interval_seconds"` // 两次读取轮次之间的等待秒数，1～86400。
@@ -39,7 +39,7 @@ type ReadEndpoint struct {
 // Source 每次只查询一页。首次游标为空，后续传入上一页已逐件确认的非敏感位置。
 // 来源不得在返回错误时附带可推进的位置，错误内容应为不含响应、票据或账号的固定说明。
 type Source interface {
-	// Identity 返回本次读取实际使用的来源签发机构与用户名的联合摘要，不含密码。
+	// Identity 返回管理来源签发机构与用户名的联合摘要，或获批离线页摘要，不含密码。
 	Identity() string
 	// ReadPage 读取指定位置的一页，不推进持久断点。
 	ReadPage(ctx context.Context, cursor json.RawMessage) (Page, error)

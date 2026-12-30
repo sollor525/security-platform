@@ -166,12 +166,21 @@ func (r queueRequest) apply(path string, plan regional.Config) (data []byte, err
 	}
 	switch r.action {
 	case "enqueue":
+		if q.Poll != nil {
+			return nil, errors.New("设备采样队列不可混入人工批次")
+		}
 		changed, err = q.enqueue(r.batch)
 	case "ack":
 		changed, err = q.ack(plan, r.receipt)
-	case "next":
+	case "next", "deliver":
 		if len(q.Pending) == 0 {
 			return nil, errors.New("队列没有待交批次")
+		}
+		// next 仅本地查看。网络提交前必须用同一授权核对端点、清单、截止和允许交接的资料。
+		if r.action == "deliver" {
+			if err := q.allowDelivery(r.permit); err != nil {
+				return nil, err
+			}
 		}
 		// 不添加尾部换行，恰好达到单批上限的内容仍可交给中心。
 		return json.Marshal(q.Pending[0])
@@ -186,7 +195,7 @@ func (r queueRequest) apply(path string, plan regional.Config) (data []byte, err
 	}
 	status := map[string]any{"enterprise_id": plan.EnterpriseID, "collector_id": plan.CollectorID, "cycle": plan.Cycle,
 		"domain": plan.Domain, "lease": plan.ExpectedRevision + 1, "pending": len(q.Pending), "confirmed": q.Confirmed,
-		"used_bytes": size, "max_bytes": q.MaxBytes}
+		"used_bytes": size, "max_bytes": q.MaxBytes, "plan_sha256": q.PlanSHA256}
 	if len(q.Pending) > 0 {
 		status["next_sequence"] = q.Pending[0].Sequence
 	}

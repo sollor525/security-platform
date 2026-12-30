@@ -1,6 +1,6 @@
 # 统一平台产品接入规范与 API 参考
 
-本机开发版保留[接入接口 1.0](../openapi.json)，包括监听收件、区域采样和人员资产查询。另有[分析接口](../analysis-openapi.json)，包括产品协议 `2.0` 和两条人员查询。两种收件协议分别协商，共用交付身份与来源额度。[NSM 出口](../VALIDATION.md#nsm-监听资料联验)仅核实了 1.0 监听交付。下文主机名和对象编号仅作示例。实际来源与版本见[接入矩阵](CAPABILITIES.md)。
+本机开发版保留[接入接口 1.0](../openapi.json)，包括监听收件、区域采样和人员资产查询。另有[分析接口](../analysis-openapi.json)，包括产品协议 `2.0` 和三条人员查询。两种收件协议分别协商，共用交付身份与来源额度。[NSM 出口](../ANALYSIS_NSM.md)分别授权 1.0 监听和 2.0 告警，两者的实例与证书独立。人员事务汇总新增 `confirmed_calls`，指去重调用中有多个观察点确认证据的次数。严格校验响应结构的客户端需同步更新[分析接口定义](../analysis-openapi.json)。产品声明和交付格式不变。下文主机名和对象编号仅作示例。实际来源与版本见[接入矩阵](CAPABILITIES.md)。
 
 ## 一次完整接入
 
@@ -135,8 +135,15 @@
 | `POST /integration/v2/events` | 新件返回 201 和首次回执，同号同字节重试返回 200。已有身份冲突返回 409，过期或关闭的生产周期返回 410。[同步器](../ANALYSIS_SYNC.md)必须携带 `X-SP-Policy-Revision` 表明协商的修订，手工提交可省略。格式错误返回 422，修订不符时停发并核对许可 |
 | `PUT /integration/v2/sync-status` | 附完整声明和本轮计数、末页标志、固定缺口原因及递增 `sequence`。同号同内容返回首次接收时刻，旧序号或同号异文返回 409。按当前声明和观察点保留最新一轮，不接收原文、凭据或游标 |
 | `GET /integration/v2/receipts/{receipt}` | 仅原来源在许可和保留期内查询。`stored` 表示已受理。`processing` 分别报告已核验、当前版已发布、已替换、撤回、映射超限或分析使用已截止 |
-| `GET /api/v1/analysis` | 人员选择一个获准的 `domain`。`bucket` 可自动或按分、时、日查看趋势，指定粒度时须给起止时间，最多 120 段。翻至第二页或按 `export` 下载时须给 `version` 固定分析结果。`export_scope=all` 按筛选下载一个类别，不能带分页参数，超过 1000 条或 16 MiB 返回 413。`inputs` 为当前收件及同步进度，下载时省略 |
+| `GET /api/v1/analysis` | 人员选择一个获准的 `domain`。`bucket` 可自动或按分、时、日查看趋势，指定粒度时须给起止时间，最多 120 段。翻至第二页或按 `export` 下载时须给 `version` 固定分析结果。`export_scope=all` 按筛选下载一个类别，不能带分页参数，超过 1000 条或 16 MiB 返回 413。`inputs` 按许可显示产品 `product`、版本、观察点、类别和当前接收及同步进度，下载时省略。按 `incident_id` 可在原版回查同一分析事件的条目 |
 | `GET /api/v1/analysis/operations` | 按域、读版本及 `alert_id` 核实已登记的事件与工单。台账核对时刻另列，缺失或冲突时不给出处置结论。另查历史台账需要 `inventory.read`，按发生时刻和资料已知时刻区分两次结果 |
+| `GET /api/v1/analysis/listeners` | 仅接受 `domain`、`version` 和 `alert_id`，须有该域分析、证据和台账读取权。按原告警时刻分别给出 `at_alert` 当时已知与 `reviewed` 事后核对。每栏至多 32 条。`published_at` 为监听发布时间。关系按 `relation_source` 和 `relation_revision` 给出来源与修订，另列核实方式、观察和发布时刻。`unmatched` 未查到匹配关系，`incomplete` 资料不足，`available` 有核实过的监听。均不证明处理了请求 |
+
+[NSM 请求检测](../ANALYSIS_NSM.md)独立声明 `product=nsm` 和唯一类别 `alert.observed`。`source_ref` 是主机端原件的公开引用，查询仍需来源许可。原件中的主机标识、网络地址、请求正文及人员身份不外发。NDR-NG 的[目标授权](../ANALYSIS_SYNC.md#按签名核实目标)也只在本机转换成服务、业务和方向。
+
+- 单页交接限批准页的 1～100 件。进度带 `nsm_approved_page_only`，不能据此判断持续运行。
+- NSM 原生出口每轮至多一件。`nsm_rule_only` 表示获准的一条规则。暂缺有效库存和服务时 `pages=0`，同时带 `nsm_binding_unavailable`、`sync_paused`。有排除历史时另带 `nsm_detection_excluded`。空轮确认的 `done=true` 只适用于当前许可与本轮。
+- 两条路径按同一规则生成 `nsm-hit-` 开头的原生号。在同一企业、域和原件保留期内，不得将同一命中改用另一来源、生产周期或观察点交付。相同交付键仍须使用原字节复投。
 
 以下条件用于核实目标产品能否接入，超出当前字段的部分须另行适配。
 

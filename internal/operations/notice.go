@@ -44,7 +44,7 @@ func deliverOne(ctx context.Context, pool *pgxpool.Pool) error {
             SELECT d.enterprise_id::text,d.domain_id,d.delivery_id,d.target_id,d.recipient,d.attempts,
                 d.case_id,w.state,clock_timestamp()
             FROM security_platform.operation_deliveries d JOIN security_platform.operation_domains w USING(enterprise_id,domain_id)
-            WHERE d.status='pending' AND d.available_at<=statement_timestamp()
+            WHERE d.webhook_sha256 IS NULL AND d.status='pending' AND d.available_at<=statement_timestamp()
             ORDER BY d.available_at,d.delivery_id LIMIT 1 FOR UPDATE OF d,w SKIP LOCKED`).
 			Scan(&enterprise, &domain, &notice, &targetID, &recipient, &attempts, &caseID, &st, &started)
 		if err != nil {
@@ -58,7 +58,7 @@ func deliverOne(ctx context.Context, pool *pgxpool.Pool) error {
 		until := st.Incidents[st.incidentOwner(st.Cases[caseID].IncidentID)].SuppressedUntil
 		status, result := "cancelled", "target_unavailable"
 		switch {
-		case !exists || target.Mode == "off" || target.Recipient != recipient || !allowed: // 不沿用旧范围。
+		case !exists || target.Mode == "off" || target.Mode == "webhook" || target.Recipient != recipient || !allowed: // 不沿用旧范围。
 		case until != nil && started.Before(*until):
 			result = "suppressed"
 		case attempts >= target.MaxAttempts:
@@ -88,7 +88,7 @@ func deliverOne(ctx context.Context, pool *pgxpool.Pool) error {
 	})
 }
 
-// callback 只核对本地替身已绑定的工单、目标和修订。重复回执幂等，不得在回执中改工单或获得处置权。
+// callback 只核对已绑定的工单、目标和修订。重复回执幂等，待发件、已撤销的网络目标或未实际尝试的恢复件不能确认。
 func (w *work) callback(c Callback) error {
 	if !validID(c.ID, c.TargetID, c.DeliveryID, c.CaseID) || c.Revision < 1 {
 		return access.ErrInvalid
@@ -100,18 +100,30 @@ func (w *work) callback(c Callback) error {
 	if err := w.checkRecipient(target.Recipient); err != nil {
 		return err
 	}
+	// 人工核对网络结果时要求仍为原投递许可和人员修订。发送尚未结束时不能抢先写入人工回执。
+	// 进程中断仅留下发送标记时，先等足一次投递和持久化的最长时间再允许人工核实。
 	tag, err := w.tx.Exec(w.ctx, `
         UPDATE security_platform.operation_deliveries SET callback_id=$7,status='confirmed'
         WHERE enterprise_id=$1 AND domain_id=$2 AND delivery_id=$3 AND target_id=$4 AND case_id=$5 AND revision=$6
             AND status IN ('delivered','unknown','confirmed') AND (callback_id IS NULL OR callback_id=$7)
+            AND ((webhook_sha256 IS NULL AND $8='') OR (
+                webhook_sha256=$8 AND NOT webhook_revoked AND webhook_access_revision=(
+                    SELECT revision FROM security_platform.access_policies WHERE enterprise_id=$1)
+                AND EXISTS (SELECT 1 FROM security_platform.operation_attempts a
+                    WHERE a.delivery_id=$3 AND a.attempt=attempts AND (a.result IN ('result_unknown','webhook_confirmed')
+                        OR (a.result='webhook_sending' AND a.started_at<clock_timestamp()-interval '30 seconds')))))
             AND NOT EXISTS(SELECT 1 FROM security_platform.operation_deliveries
                 WHERE enterprise_id=$1 AND domain_id=$2 AND target_id=$4 AND callback_id=$7 AND delivery_id<>$3)`,
-		w.enterprise, w.domain, c.DeliveryID, c.TargetID, c.CaseID, c.Revision, c.ID)
+		w.enterprise, w.domain, c.DeliveryID, c.TargetID, c.CaseID, c.Revision, c.ID, target.WebhookSHA256)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() != 1 {
 		return access.ErrConflict
 	}
-	return access.AppendAudit(w.ctx, w.tx, w.enterprise, "local-notify", "operations.callback", c.DeliveryID, "success", "confirmed")
+	actor := "local-notify"
+	if target.Mode == "webhook" {
+		actor = w.actor
+	}
+	return access.AppendAudit(w.ctx, w.tx, w.enterprise, actor, "operations.callback", c.DeliveryID, "success", "confirmed")
 }

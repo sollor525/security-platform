@@ -62,7 +62,7 @@ func TestQuery(t *testing.T) {
 
 // TestManagementBoundary 在查询数据库前拦截错误的来源、编码和正文。拒绝时不回显请求内容或令牌。
 func TestManagementBoundary(t *testing.T) {
-	handler := management(t.Context(), nil, nil)
+	handler := management(t.Context(), nil, nil, nil)
 	const managementURL = "http://127.0.0.1:8080/api/v1/"
 	for _, tc := range []struct {
 		method  string      // HTTP 方法。

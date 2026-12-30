@@ -10,12 +10,14 @@ import (
 	"unicode/utf8"
 
 	"github.com/sollor525/security-platform/internal/access"
+	"github.com/sollor525/security-platform/internal/control"
 )
 
 var (
 	enterpriseID  = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
 	identifier    = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,128}$`)
 	syntheticSite = regexp.MustCompile(`^https://[a-z0-9][a-z0-9-]{0,61}[a-z0-9]\.invalid$`)
+	webhookHash   = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 // validID 仅允许不带路径和查询参数的受限引用，点路径不能作为原产品链接尾部。
@@ -77,13 +79,30 @@ func (w *work) configure(p Policy) error {
 		len(p.Sources) == 0 || len(p.Sources) > 64 || len(p.Targets) > 16 {
 		return access.ErrInvalid
 	}
+	// 恢复接入时仍可更新来源和本地通知，但不能预先批准网络目标。整批仅复核一次，重复导入也要核对处理权。
+	seen := map[string]bool{}
+	network := false
+	for _, target := range p.Targets {
+		if !validID(target.ID, target.Recipient) || seen[target.ID] || !oneOf(target.Mode, "ok", "down", "unknown", "off", "webhook") ||
+			target.Mode == "webhook" && !webhookHash.MatchString(target.WebhookSHA256) || target.Mode != "webhook" && target.WebhookSHA256 != "" ||
+			target.MaxAttempts < 1 || target.MaxAttempts > 5 || target.RetrySeconds < 1 || target.RetrySeconds > 86400 {
+			return access.ErrInvalid
+		}
+		seen[target.ID] = true
+		network = network || target.Mode == "webhook"
+	}
+	if network {
+		if err := control.Check(w.ctx, w.tx, "webhook"); err != nil {
+			return err
+		}
+	}
 	if reflect.DeepEqual(p, w.Policy) {
 		return nil
 	}
 	if p.Revision != w.Policy.Revision+1 {
 		return access.ErrConflict
 	}
-	seen := map[string]bool{}
+	clear(seen)
 	for _, s := range p.Sources {
 		if !validID(s.ID) || seen[s.ID] || !oneOf(s.Kind, "host", "network", "local") || len(s.Levels) > 128 ||
 			s.DetailBase != "" && !syntheticSite.MatchString(s.DetailBase) {
@@ -102,13 +121,7 @@ func (w *work) configure(p Policy) error {
 			return access.ErrConflict
 		}
 	}
-	clear(seen)
 	for _, target := range p.Targets {
-		if !validID(target.ID, target.Recipient) || seen[target.ID] || !oneOf(target.Mode, "ok", "down", "unknown", "off") ||
-			target.MaxAttempts < 1 || target.MaxAttempts > 5 || target.RetrySeconds < 1 || target.RetrySeconds > 86400 {
-			return access.ErrInvalid
-		}
-		seen[target.ID] = true
 		if target.Mode != "off" {
 			if err := w.checkRecipient(target.Recipient); err != nil {
 				return err
@@ -119,6 +132,21 @@ func (w *work) configure(p Policy) error {
 		current, ok := p.target(t.ID)
 		if !ok || current.Recipient != t.Recipient {
 			return access.ErrConflict
+		}
+		// 仅废止变更目标的旧许可，重新批准相同摘要也不能重发历史待办。已发出的件仍可按原结果记账。
+		if t.Mode == "webhook" && current != t {
+			if _, err := w.tx.Exec(w.ctx, `WITH revoked AS (
+                    UPDATE security_platform.operation_deliveries
+                    SET webhook_revoked=true,status=CASE WHEN status='pending' THEN 'cancelled' ELSE status END
+                    WHERE enterprise_id=$1 AND domain_id=$2 AND target_id=$3 AND webhook_sha256 IS NOT NULL
+                        AND NOT webhook_revoked AND status IN ('pending','unknown')
+                    RETURNING enterprise_id,delivery_id,status
+                )
+                INSERT INTO security_platform.access_audit(enterprise_id,actor,action,target,result,reason)
+                SELECT enterprise_id,$4,'operations.delivery',delivery_id,status,'webhook_changed' FROM revoked`,
+				w.enterprise, w.domain, t.ID, w.actor); err != nil {
+				return err
+			}
 		}
 	}
 	if p.AutoCase != nil {
@@ -134,7 +162,7 @@ func (w *work) configure(p Policy) error {
 		w.RuleRevision = p.Revision
 	}
 	w.Policy = p
-	return w.record("policy", "local", p.Revision, "configure", "更新本域来源和本地通知设置", p)
+	return w.record("policy", "local", p.Revision, "configure", "更新本域来源和通知设置", p)
 }
 
 // checkRecipient 通知只要求当前域的事件读取权限，不赋予办理权。

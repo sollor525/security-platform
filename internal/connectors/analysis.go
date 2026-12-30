@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 
 	"github.com/jackc/pgx/v5"
@@ -83,6 +84,9 @@ func analysisRequest(ctx context.Context, tx pgx.Tx, s access.Source, action, id
 	return acceptAnalysis(ctx, tx, s, e, raw, permit)
 }
 
+// NSM 两种获准交付途径都使用安装、启动、工作进程和该次检测生成的稳定摘要。
+var nsmHit = regexp.MustCompile(`^nsm-hit-[0-9a-f]{64}$`)
+
 // acceptAnalysis 在来源锁和观察域行锁下按原始字节收件。先核对重投，避免满额或补件时重发变成新交付。
 func acceptAnalysis(ctx context.Context, tx pgx.Tx, s access.Source, e analysis.Event, raw []byte, p analysis.Permit) (receipt, bool, error) {
 	r := receipt{InstanceID: s.ID, SourceEpoch: e.SourceEpoch, EventID: e.EventID, Status: "stored"}
@@ -136,6 +140,21 @@ func acceptAnalysis(ctx context.Context, tx pgx.Tx, s access.Source, e analysis.
 	if reused {
 		return receipt{}, false, access.ErrConflict
 	}
+	// 在同一观察域锁下拒绝把尚在保留的同一 NSM 命中换成第二个独立来源。原身份下仍按正常修订规则处理。
+	var hit *string
+	if e.Product == "nsm" && e.Alert != nil && nsmHit.MatchString(e.Alert.NativeID) {
+		hit = &e.Alert.NativeID
+		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM security_platform.analysis_events
+            WHERE enterprise_id=$1 AND domain_id=$2 AND nsm_hit=$3 AND expires_at>clock_timestamp()
+            AND (instance_id,source_epoch,sensor)<>($4,$5,$6))`,
+			s.EnterpriseID, e.Domain, *hit, s.ID, e.SourceEpoch, e.Sensor).Scan(&reused)
+		if err != nil {
+			return receipt{}, false, err
+		}
+		if reused {
+			return receipt{}, false, access.ErrConflict
+		}
+	}
 	ok, err := analysis.Reserve(ctx, tx, s, e.Domain, len(raw))
 	if err != nil {
 		return receipt{}, false, err
@@ -150,13 +169,13 @@ func acceptAnalysis(ctx context.Context, tx pgx.Tx, s access.Source, e analysis.
 	digest := sha256.Sum256(raw)
 	err = tx.QueryRow(ctx, `INSERT INTO security_platform.analysis_events (enterprise_id,domain_id,instance_id,source_epoch,event_id,
             sensor,category,revision,original,digest,first_position,changed_position,received_at,replay_until,expires_at,reference_scope,
-            object_key,object_revision,active_parts,withdrawn,mapping_kind,mapping_digest,superseded_position,related_keys)
+            object_key,object_revision,active_parts,withdrawn,mapping_kind,mapping_digest,superseded_position,related_keys,nsm_hit)
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$20,$20,statement_timestamp(),
             statement_timestamp()+make_interval(secs=>$11),statement_timestamp()+make_interval(secs=>$12),$13,$14,$15,$16,$17,$18,$19,
-            CASE WHEN $16::int=0 THEN $20::bigint END,$21)
+            CASE WHEN $16::int=0 THEN $20::bigint END,$21,$22)
         RETURNING receipt_id,received_at`, s.EnterpriseID, e.Domain, s.ID, e.SourceEpoch, e.EventID, e.Sensor,
 		e.Category, p.Revision, raw, digest[:], s.ReplaySeconds, p.RetentionSeconds, p.ReferenceScope,
-		rev.ObjectKey, rev.Number, rev.Parts, rev.Withdrawn, rev.Kind, rev.MappingDigest, rev.Position, p.RelatedKeys).Scan(&r.ReceiptID, &r.ReceivedAt)
+		rev.ObjectKey, rev.Number, rev.Parts, rev.Withdrawn, rev.Kind, rev.MappingDigest, rev.Position, p.RelatedKeys, hit).Scan(&r.ReceiptID, &r.ReceivedAt)
 	if err != nil {
 		return receipt{}, false, err
 	}

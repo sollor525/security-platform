@@ -20,8 +20,11 @@ func main() {
 	}
 }
 
-// run 分派 IPS 与网关离线转换和本机同步，默认沿用 NDR-NG 的离线参数和标准输入。
+// run 分派 NSM、IPS、网关的离线转换和本机同步，默认沿用 NDR-NG 的离线参数和标准输入。
 func run(args []string, in io.Reader, out, notice io.Writer) error {
+	if len(args) > 0 && args[0] == "nsm" {
+		return nsmCommand(args[1:], in, out, notice)
+	}
 	if len(args) > 0 && args[0] == "ips" {
 		return ipsCommand(args[1:], in, out, notice)
 	}
@@ -29,7 +32,7 @@ func run(args []string, in io.Reader, out, notice io.Writer) error {
 		return segwCommand(args[1:], in, out, notice)
 	}
 	if len(args) > 0 && args[0] == "sync" {
-		return syncCommand(args[1:], out)
+		return syncCommand(args[1:], in, out)
 	}
 	flags := flag.NewFlagSet("analysis-adapter", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)

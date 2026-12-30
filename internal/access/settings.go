@@ -27,6 +27,10 @@ func ReadSettings(ctx context.Context, tx pgx.Tx, s Scope) (Settings, error) {
 	if err != nil {
 		return Settings{}, &storageError{"读取企业设置", err}
 	}
+	// 管理员只需确认登录方式。稳定主体号和身份服务地址不进入浏览器、导出或控制台缓存。
+	for i := range cfg.Users {
+		cfg.Users[i].Issuer, cfg.Users[i].ExternalSubject = "", ""
+	}
 	for i := range cfg.Sources {
 		cfg.Sources[i].CertificateSHA256 = ""
 	}
@@ -60,7 +64,7 @@ func settings(ctx context.Context, tx pgx.Tx, id string) (Settings, error) {
 	if cfg.Sites, err = pgx.CollectRows(sites, pgx.RowToStructByPos[Site]); err != nil {
 		return Settings{}, err
 	}
-	users, err := tx.Query(ctx, `SELECT p.principal_id,p.name,p.role,p.state,`+principalDomains+`,p.permissions,p.expires_at
+	users, err := tx.Query(ctx, `SELECT p.principal_id,p.name,p.role,p.state,`+principalDomains+`,p.permissions,p.expires_at,p.auth_method,p.issuer,p.external_subject
         FROM security_platform.principals p WHERE p.enterprise_id=$1 AND p.kind='user' ORDER BY p.principal_id`, id)
 	if err != nil {
 		return Settings{}, err

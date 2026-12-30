@@ -22,18 +22,20 @@ const (
 
 // offlineQueue 只保存规范化批次和断点，不保存计划原文、认证材料或已确认的正文。
 type offlineQueue struct {
-	PlanSHA256  string           `json:"plan_sha256"`  // 绑定完整计划，企业、来源、周期、范围或预算变更须另建队列。
-	MaxBytes    int              `json:"max_bytes"`    // 单份队列文件的字节上限，含摘要与元数据。
-	Confirmed   int64            `json:"confirmed"`    // 已连续确认的最大序号，首次为零。
-	LastReceipt string           `json:"last_receipt"` // 最后一次中心回执的摘要，输出中断后可重复提交同一回执。
-	Pending     []regional.Batch `json:"pending"`      // 尚未确认的完整批次，严格按序排列，最多 256 批。
+	PlanSHA256  string           `json:"plan_sha256"`    // 绑定完整计划，企业、来源、周期、范围或预算变更须另建队列。
+	MaxBytes    int              `json:"max_bytes"`      // 单份队列文件的字节上限，含摘要与元数据。
+	Confirmed   int64            `json:"confirmed"`      // 已连续确认的最大序号，首次为零。
+	LastReceipt string           `json:"last_receipt"`   // 最后一次中心回执的摘要，输出中断后可重复提交同一回执。
+	Pending     []regional.Batch `json:"pending"`        // 尚未确认的完整批次，严格按序排列，最多 256 批。
+	Poll        *pollProgress    `json:"poll,omitempty"` // 启用设备采样后绑定许可和计数断点，人工队列为空。
 }
 
 // queueRequest 属于一次离线调用，只保留对应操作需要的输入。
 type queueRequest struct {
-	action  string           // init、enqueue、status、next 或 ack。
+	action  string           // init、enqueue、status、next、deliver 或 ack。
+	permit  *deliveryPermit  // 仅 deliver 使用，持锁期间绑定本次交接许可。
 	limit   int              // 仅初始化时设置，以字节为单位。
-	batch   regional.Batch   // 仅入队时提供的合成批次。
+	batch   regional.Batch   // 仅人工入队时提供的摘要批次。
 	receipt regional.Receipt // 仅确认时提供的中心回执。
 }
 
@@ -54,6 +56,9 @@ func (q offlineQueue) validate(plan regional.Config, hash string, size int) erro
 	if q.MaxBytes < minQueueBytes || q.MaxBytes > maxQueueBytes || size > q.MaxBytes || q.Pending == nil || len(q.Pending) > maxBatches ||
 		q.Confirmed < 0 || (q.Confirmed == 0 && q.LastReceipt != "") || (q.Confirmed > 0 && len(q.LastReceipt) != 64) {
 		return errors.New("队列的容量或确认位置无效")
+	}
+	if q.Poll != nil && !q.Poll.valid(plan, q.Confirmed, len(q.Pending)) {
+		return errors.New("设备采样断点损坏，不能继续采集或提交")
 	}
 	now := time.Now()
 	for i, b := range q.Pending {

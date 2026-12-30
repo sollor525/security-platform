@@ -75,7 +75,7 @@ func orderSnapshot(t *testing.T, start time.Time, late bool) analytics.Snapshot 
 	return s
 }
 
-// TestClickHousePercentiles 用 1024 个已知样本核对批量写入、逐行摘要、分位取整和最后一页。
+// TestClickHousePercentiles 用 1024 个单点样本核对多点计数为零、批量写入、逐行摘要、分位取整和最后一页。
 // 同批混入仅提供单侧交付时刻的资料，确保它们只在接收模式下可见，不能参与计量。
 func TestClickHousePercentiles(t *testing.T) {
 	c := testClient(t)
@@ -110,7 +110,7 @@ func TestClickHousePercentiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	stats := r.TransactionStats
-	if stats.Transactions != 1024 || stats.Durations != 1024 || stats.P50MS == nil || *stats.P50MS != 512 ||
+	if stats.Transactions != 1024 || stats.ConfirmedCalls != 0 || stats.Durations != 1024 || stats.P50MS == nil || *stats.P50MS != 512 ||
 		stats.P95MS == nil || *stats.P95MS != 973 || len(r.Transactions) != 24 || r.Transactions[23].NativeID != "sample-1" {
 		t.Fatalf("批量离散分位或末页错误，%+v", stats)
 	}
@@ -178,7 +178,7 @@ func TestClickHouseBudget(t *testing.T) {
 	}
 }
 
-// TestClickHouse 以订单样例逐项核对 ClickHouse 的实际统计与整版核对结果。
+// TestClickHouse 以订单样例核对 ClickHouse 的多点调用、筛选、冻结版本及整版统计。
 func TestClickHouse(t *testing.T) {
 	c := testClient(t)
 	ctx := t.Context()
@@ -205,7 +205,7 @@ func TestClickHouse(t *testing.T) {
 	q := Filter{From: start, To: start.Add(time.Minute), Sort: "duration"}
 	original := query(scope, seal, q)
 	tx, alerts := original.TransactionStats, original.AlertStats
-	if tx.Transactions != 4 || tx.Observations != 4 || tx.Calls != 3 || tx.Requests != 3 || tx.Responses != 2 || tx.Errors != 1 ||
+	if tx.Transactions != 4 || tx.Observations != 4 || tx.Calls != 3 || tx.ConfirmedCalls != 1 || tx.Requests != 3 || tx.Responses != 2 || tx.Errors != 1 ||
 		tx.ErrorRatio == nil || *tx.ErrorRatio != 0.5 || tx.Rate == nil || *tx.Rate != 0.05 || tx.Missing != 1 ||
 		tx.P50MS == nil || *tx.P50MS != 120 || tx.P95MS == nil || *tx.P95MS != 480 || tx.Durations != 2 ||
 		tx.RequestSamples != 3 || tx.RequestBytes == nil || *tx.RequestBytes != 30 ||
@@ -247,7 +247,7 @@ func TestClickHouse(t *testing.T) {
 	target := stats.Alerts[0]
 	one := query(scope, seal, Filter{Clock: "received", AlertID: target.ID})
 	if one.AlertStats.Alerts != 1 || len(one.Alerts) != 1 || !reflect.DeepEqual(one.Alerts[0], target) ||
-		one.TransactionStats.Transactions != 0 || len(one.Transactions) != 0 {
+		one.TransactionStats.Transactions != 0 || one.TransactionStats.ConfirmedCalls != 0 || len(one.Transactions) != 0 {
 		t.Fatal("内部核对未精确隔离单一告警")
 	}
 	if hidden := query(scope, seal, Filter{Clock: "received", AlertID: target.ID, Source: "unrelated"}); hidden.AlertStats.Alerts != 0 || len(hidden.Alerts) != 0 {
@@ -268,8 +268,16 @@ func TestClickHouse(t *testing.T) {
 	specific := query(scope, seal, Filter{Source: "prod-a", Sensor: "mirror", Business: "shop", Service: "order", NativeID: "T2", Template: "query",
 		Direction: "in", Status: "503", State: "complete", Protocol: "http1", Rule: "rule", Level: "high", Object: "api", IncidentID: call.Alerts[0].IncidentID,
 		Method: "GET", Match: "confirmed", RuleVersion: "1", RawLevel: "3", Confidence: "verified", Gap: "none", Suppressed: "false"})
-	if len(specific.Transactions) != 1 || len(specific.Alerts) != 1 || specific.Alerts[0].NativeID != "A1" {
+	if len(specific.Transactions) != 1 || specific.TransactionStats.ConfirmedCalls != 1 || len(specific.Alerts) != 1 || specific.Alerts[0].NativeID != "A1" {
 		t.Fatal("按字段筛选结果不符")
+	}
+
+	// 只筛出非主观察点时，已确认的关系仍然有效。主观察点单独看到的请求则只能增加调用总数。
+	peer := query(scope, seal, Filter{Source: "prod-b"}).TransactionStats
+	single := query(scope, seal, Filter{NativeID: "T1"}).TransactionStats
+	if peer.Transactions != 1 || peer.Calls != 1 || peer.ConfirmedCalls != 1 || peer.Requests != 0 ||
+		single.Transactions != 1 || single.Calls != 1 || single.ConfirmedCalls != 0 || single.Requests != 1 {
+		t.Fatalf("单端筛选混淆了已确认的多点调用与单点观察，%+v %+v", peer, single)
 	}
 
 	// 迟到补件进入全新的已核实版本，不覆盖首次统计。
@@ -279,7 +287,7 @@ func TestClickHouse(t *testing.T) {
 		t.Fatal(err)
 	}
 	after := query(newer, updated, q).TransactionStats
-	if after.Requests != 3 || after.Responses != 3 || after.ErrorRatio == nil || *after.ErrorRatio != 1.0/3.0 ||
+	if after.ConfirmedCalls != 1 || after.Requests != 3 || after.Responses != 3 || after.ErrorRatio == nil || *after.ErrorRatio != 1.0/3.0 ||
 		after.P50MS == nil || *after.P50MS != 300 || after.P95MS == nil || *after.P95MS != 480 || after.Missing != 0 ||
 		!reflect.DeepEqual(query(scope, seal, q), original) {
 		t.Fatalf("迟到补件或冻结版本口径不符，%+v", after)

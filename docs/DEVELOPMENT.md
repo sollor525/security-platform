@@ -20,11 +20,12 @@ npm --prefix web run build
 
 | 路径 | 职责和运行条件 |
 | --- | --- |
-| `cmd/platform` → `build/platform` | 中心程序。迁移、配置和导入为一次性命令。`serve` 管理页面，`integration` 独立受理机器请求，`worker` 核验入库任务和本地通知。`analysis-worker` 单独向 ClickHouse 发布一个观察域的结果。各进程独立使用 PostgreSQL 连接池，每池最多 8 个连接 |
+| `cmd/platform` → `build/platform` | 中心程序。迁移、配置和导入为一次性命令。`serve` 管理页面，`integration` 独立受理机器请求，`worker` 核验入库任务和本地通知。`webhook` 独立投递已批准的 HTTPS 通知。`analysis-worker` 单独向 ClickHouse 发布一个观察域的结果。各进程独立使用 PostgreSQL 连接池，每池最多 8 个连接 |
 | `web/src` → `web/dist` | Vue 工作台。启动时中心只读取首页、`assets/console.js` 和 `assets/console.css`。修改页面后重新构建并重启管理入口。运行时无需 Node.js、线上脚本或第三方字体 |
-| `cmd/collector` → `build/collector` | 校验采样、计算速率与队列管理均可离线运行。只有显式执行 `deliver` 才向本机中心提交队首一批。无需数据库，不联系设备 |
+| `cmd/collector` → `build/collector` | 校验采样、计算速率与队列管理均可离线运行。显式执行 `poll` 才会按许可读取设备，`deliver` 向本机中心提交队首一批。无需直连数据库 |
 | `cmd/rehearsal` → `build/rehearsal` | [离线审批演练](REHEARSAL.md)。只读入合成场景并输出结果，不会给产品下发动作 |
-| `cmd/analysis-adapter` → `build/analysis-adapter` | 离线转换 [NDR-NG 事务与告警](ANALYSIS_ADAPTER.md)、[网关告警](ANALYSIS_SEGW.md)和 [VPP-IPS 单次告警](ANALYSIS_IPS.md)。另支持 [NDR-NG、NTA 本机只读同步](ANALYSIS_SYNC.md) |
+| `cmd/analysis-adapter` → `build/analysis-adapter` | 离线转换 [NDR-NG 事务与告警](ANALYSIS_ADAPTER.md)、[网关告警](ANALYSIS_SEGW.md)和 [VPP-IPS 单次告警](ANALYSIS_IPS.md)。另支持 [NDR-NG、NTA 本机只读同步](ANALYSIS_SYNC.md)及 [NSM 获准单页的转换和交付](ANALYSIS_NSM.md) |
+| `pkg/httpobservation/` | [网关和服务应用接入库](REQUESTS.md)及本机订单示例，不能直接凭普通连接或业务号跨产品确认 |
 | `internal/`、`examples/`、`scripts/` | 各业务包和同目录 Go 测试、合成样本、隔离运行和浏览器验证脚本。数据库变更放在 `internal/storage/migrations/`，发布过的脚本只能顺序追加 |
 
 ## 本机运行
@@ -52,9 +53,9 @@ build/platform serve
 
 ```sh
 go mod tidy -diff
-go vet ./...
-go test -race -count=1 ./...
-python3 -B scripts/test_package.py -v
+go vet ./... ./pkg/httpobservation/testdata/orders
+go test -race -count=1 ./... ./pkg/httpobservation/testdata/orders
+python3 -B -m unittest discover -s scripts -p 'test_*.py' -v
 build/collector rate < cmd/collector/testdata/rate.json
 build/collector check examples/regional/plan.json < examples/regional/batch.json
 build/rehearsal < examples/rehearsal.json
@@ -68,8 +69,8 @@ python3 -B scripts/smoke.py --test-storage --race --business --recovery
 - `--test-storage` 为每个带 PostgreSQL 用例的 Go 包新建专用库，`--race` 同时启用竞态检测。`--business` 另验独立建档、机器证书、收件、离线补交、权限和业务流程。
 - `--contract` 在业务检查中按 [OpenAPI 3.1](openapi.json) 校验内嵌示例、成功请求和实际响应。发生预期拒绝时只核对错误响应。每个公开操作必须至少有一次成功调用。校验只解析本地引用，不下载外部定义。使用这一选项时，测试用 Python 环境需提前准备 `openapi-schema-validator==0.6.3`、`jsonschema==4.23.0` 和 `referencing==0.35.1` 及其依赖。用 `python3 -B scripts/smoke.py --contract` 单独复核。默认验收和运行程序不需要这些库。
 - `--browser`、`--capacity`、`--recovery` 均包含业务检查。它们分别增加浏览器回归、容量测量和备份恢复。后两项使用的计时口径见[验收记录](VALIDATION.md)。容量测量更新 `build/measurement.json`，已有非本脚本产物时拒绝覆盖。
-- `--analysis-preview` 单独从终端运行，使用临时实例展示订单首版及补件后的变化。只供手工浏览，按提示结束后清理。
-- `--analysis` 和交互试用均须另备本机 ClickHouse。会在独立测试库和临时分析实例核对[事务、告警及多点关联](ANALYSIS.md)。与 `--test-storage` 同用还会运行 Go 的 ClickHouse 实库测试。`--contract` 同时核对[分析接口](analysis-openapi.json)，`--capacity` 增测收件、局部重算和查询，更新 `build/analysis-measurement.json`。指定 `SP_TEST_NDR_BIN`、`SP_TEST_NTA_BIN` 后分别用[隔离的产品管理程序](ANALYSIS_SYNC.md)验证只读接入。
+- `--analysis-preview` 单独从终端运行，使用临时实例展示订单首版、迟到补件及 NSM 与 NDR-NG 合成联查。只供手工浏览，按提示结束后清理。
+- `--analysis` 和交互试用均须另备本机 ClickHouse。会在独立测试库和临时分析实例核对[事务、告警及多点关联](ANALYSIS.md)。与 `--test-storage` 同用还会运行 Go 的 ClickHouse 实库测试。`--contract` 同时核对[分析接口](analysis-openapi.json)，`--capacity` 增测收件、局部重算、积压发布和补交期间的并发查询与整份下载，更新 `build/analysis-measurement.json`。指定 `SP_TEST_NDR_BIN`、`SP_TEST_NTA_BIN` 后分别用[隔离的产品管理程序](ANALYSIS_SYNC.md)验证只读接入。设置 `SP_TEST_NSM_BIN` 后还会启动本机 NSM 及其同目录桥接程序，按下节的隔离条件运行。
 
 浏览器检查和容量测量使用 Playwright 1.60.0 与匹配的 Chromium。准备机可执行 `npm install --prefix build/browser --no-save playwright@1.60.0` 和 `build/browser/node_modules/.bin/playwright install chromium`。离线主机预先带入匹配的依赖和浏览器，已有可用安装时将 `NODE_PATH` 指向其模块目录即可。只有显式设置 `SP_SCREENSHOTS` 才会保存合成画面。
 
@@ -78,6 +79,38 @@ export NODE_PATH="$PWD/build/browser/node_modules"
 export SP_SCREENSHOTS="$PWD/build/screenshots"
 python3 -B scripts/smoke.py --test-storage --race --browser --capacity --recovery
 ```
+
+## 用本机产品程序联验
+
+在 Linux 上按 [NDR-NG 只读同步](ANALYSIS_SYNC.md#隔离核对-ndr-ng-管理程序)准备 `ndr-web` 和 `bwrap`。NSM 使用相邻仓库 `../NSM` 的平台源码、`platform/tests/bridge.py` 和 `lab.py`。持续告警要求 `nsm-bridge` 支持 `watch -alerts`，`version` 显示专库结构 4。需要同版的前端产物、PostgreSQL 16、OpenSSL、`ip`、`unshare` 及创建独立命名空间的权限。先检查源码与程序是否匹配。已有匹配的两个 NSM 程序时跳过编译命令。
+
+```sh
+mkdir -p build/integration
+export GOCACHE="$PWD/build/go-cache" GOTOOLCHAIN=local GOPROXY=off
+CGO_ENABLED=0 go -C ../NSM/platform build -mod=readonly -tags 'nomsgpack console' -trimpath \
+    -o "$PWD/build/integration/nsm-platform" ./cmd/nsm-platform
+CGO_ENABLED=0 go -C ../NSM/platform build -mod=readonly -tags nomsgpack -trimpath \
+    -o "$PWD/build/integration/nsm-bridge" ./cmd/nsm-bridge
+export SP_TEST_NSM_BIN="$PWD/build/integration/nsm-platform"
+export SP_TEST_NDR_BIN="$PWD/build/ndr-web/bin/ndr-web"
+unshare --net --mount --pid --fork --kill-child --mount-proc -- bash -ec 'ip link set lo up; exec python3 -B scripts/smoke.py --analysis --contract --browser'
+```
+
+另验 [NTA](ANALYSIS_NTA.md) 时，启动前将 `SP_TEST_NTA_BIN` 指向已核验的 `probe-webui`。去掉任一产品变量就不启动对应的实际程序。运行 `--analysis-preview` 和包内试用时只使用合成来源。完整回归可在上述 `--analysis` 命令中追加 `--test-storage --race --capacity --recovery`，浏览器与契约依赖沿用上节。
+
+[联合用例](../scripts/analysis_listeners.py)在临时库向 NSM 提交合成库存和请求检测。`nsm-bridge` 交付监听，另用查看者查询拿到已核实的一页。在本次合成许可下重启适配器、核对相同原件及越权查单，再经管理查询核对 [NDR-NG 告警与监听](ANALYSIS_NSM.md)。所有产品数据只用于本次隔离测试。实际安装、来源许可和生产流量需要单独验收。
+
+## 企业接入与本机业务联验
+
+沿用上节隔离环境。`--site` 默认只运行[设备接口](DEVICE.md)和[工单通知](WEBHOOK.md)两个回环用例。`device_live` 另用 Linux 虚拟以太网接口、三次实际 HTTP 收发和内核计数复核设备速率，需要创建私有网络与挂载空间的权限和 `ip`、`mount` 工具。`requests` 启动订单网关和服务端，使用独立客户端身份交付真实事务。`request_restart` 另验平台收件后网关中断、重启补交与回执不变。`nsm` 还需要同一 `../NSM` 下可运行的 `build/network-session-monitor`、`build/.deps/nginx-1.28.0/objs/nginx` 及旁边的 `ngx_http_nsm_assets_module.so`。这些程序须支持 NSM 自身的 `platform/tests/live_https.py`。真实业务测试只在私有进程、网络和挂载空间运行。
+
+```sh
+unshare --net --mount --pid --fork --kill-child --mount-proc -- bash -ec 'ip link set lo up; exec python3 -B scripts/smoke.py --site webhook device device_live requests request_restart nsm'
+```
+
+如需验证 NDR-NG 数据面，先按[本机虚拟交换机联验](ANALYSIS_SYNC.md#核对真实-http-业务)准备同批运行目录并设置 `SP_TEST_NDR_RUNTIME`，在 `--site` 后追加 `ndr`。另加 `joint` 可验证[两个产品的真实告警](ANALYSIS_SYNC.md#真实告警联合调查)，同时需要上面的 NSM 环境和运行包内的 `bin/ndr-rulesvc`。这项检查与 `SP_TEST_NDR_BIN` 指向的管理程序合成库测试相互独立。验收真实目录服务时按 [OpenLDAP 联验](OPENLDAP_TEST.md)准备可执行程序，另设 `SP_TEST_OPENLDAP=1` 并启用 `--test-storage`。按[单点登录联验](OIDC_TEST.md)准备独立签发服务后，可在 `--site` 后追加 `oidc`，该选项会启动真实浏览器。
+
+完整回归在同一行 `smoke.py` 后加 `--test-storage --race --business --analysis --browser --contract --recovery --capacity`，保留 `--site` 及其参数。实库测试包含[企业身份](IDENTITY_PROVIDER.md)和授权变更，浏览器同时检查桌面和窄屏登录、通知、订单逐次调用、NSM 告警和两产品的共同事件。[真实订单中断与换主](SITE_REHEARSAL.md#真实订单中断与换主)另测网关丢失回执后切换主库。运行 [PostgreSQL 物理主备与持续容量演练](SITE_REHEARSAL.md)时单独安排时间，避免并发压测相互影响。按[本机联验记录](SITE_VALIDATION.md)分别核对实际程序、测试对端及需要现场复核的结果。
 
 ## 离线转移
 

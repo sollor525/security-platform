@@ -268,9 +268,13 @@ func (w *work) putCase(x Case, c Command) error {
 		if target.Mode == "off" {
 			continue
 		}
+		// 创建时固定通道和收件权限修订。本地替身始终保留空摘要，旧件不能被升级为网络通知。
 		if _, err := w.tx.Exec(w.ctx, `
-            INSERT INTO security_platform.operation_deliveries(enterprise_id,domain_id,case_id,revision,target_id,recipient)
-            VALUES ($1,$2,$3,$4,$5,$6)`, w.enterprise, w.domain, x.ID, x.Revision, target.ID, target.Recipient); err != nil {
+            INSERT INTO security_platform.operation_deliveries(enterprise_id,domain_id,case_id,revision,target_id,recipient,
+                webhook_sha256,webhook_access_revision)
+            VALUES ($1,$2,$3,$4,$5,$6,NULLIF($7,''),CASE WHEN $7<>'' THEN
+                (SELECT revision FROM security_platform.access_policies WHERE enterprise_id=$1) END)`,
+			w.enterprise, w.domain, x.ID, x.Revision, target.ID, target.Recipient, target.WebhookSHA256); err != nil {
 			return err
 		}
 	}

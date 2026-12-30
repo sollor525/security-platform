@@ -7,6 +7,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/sollor525/security-platform/internal/identity"
 )
 
 var (
@@ -128,13 +130,22 @@ func validate(c Config) error {
 		}
 		return true
 	}
+	subjects := make(map[[2]string]bool)
 	for i, u := range c.Users {
 		if !valid(u.ID, u.Name, u.State, u.Domains) || !validPermissions(u) {
 			return fmt.Errorf("%w，第 %d 个账号的身份、状态、授权域或角色许可无效", ErrInvalid, i+1)
 		}
-		if password, ok := c.Passwords[u.ID]; ok && (u.State != "active" || !utf8.ValidString(password) ||
+		// 整份配置里同一签发方的主体号只能绑定一次，停用和退役账号也占用原映射。
+		if u.AuthMethod != "" || u.Issuer != "" || u.ExternalSubject != "" {
+			key := [2]string{u.Issuer, u.ExternalSubject}
+			if !identity.ValidBinding(u.AuthMethod, u.Issuer, u.ExternalSubject) || subjects[key] {
+				return fmt.Errorf("%w，第 %d 个账号的外部身份绑定不完整、重复或格式无效", ErrInvalid, i+1)
+			}
+			subjects[key] = true
+		}
+		if password, ok := c.Passwords[u.ID]; ok && (u.AuthMethod != "" || u.State != "active" || !utf8.ValidString(password) ||
 			len(password) < 12 || len(password) > 72 || strings.TrimSpace(password) == "") {
-			return fmt.Errorf("%w，只有启用账号能设置口令，需 12～72 字节且不能全为空白", ErrInvalid)
+			return fmt.Errorf("%w，只有启用的本地账号能设置口令，需 12～72 字节且不能全为空白", ErrInvalid)
 		}
 	}
 	// 此时仅人员已写入 principals，机器不能借独立口令输入创建登录身份。

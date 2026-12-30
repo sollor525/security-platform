@@ -121,7 +121,8 @@ interface Delivery {
     id: string        // 本地送达编号。
     case_id: string   // 所属工单。
     revision: number  // 当时的工单修订。
-    target_id: string // 获准的本地接收目标。
+    target_id: string // 获准的接收目标，不包含地址或凭据。
+    channel: 'local' | 'webhook' // 创建通知时固定的本地或 HTTPS 投递通道。
     status: string    // 最近一次状态。
     attempts: number  // 当前累计尝试数。
     results: string[] // 按先后排列的结果。
@@ -183,6 +184,9 @@ export const labels: Record<string, string> = {
     reachable: '可达', isolated: '不可达', normal: '普通', observed: '已观察', sent: '已发送',
     attempted: '已尝试', applied: '已应用', revoked: '已撤销', uncovered: '未覆盖',
     pending: '等待尝试', delivered: '替身已接收', confirmed: '已对账', cancelled: '已取消', failed: '失败',
+    webhook_confirmed: '接收端已确认', webhook_sending: '已登记发送，结果待核实',
+    webhook_retry: '接收端明确未收件', webhook_unreachable: '未能建立连接',
+    webhook_rejected: '接收端拒收', webhook_changed: '授权或目标已变更',
     local_confirmed: '本地接收', target_down: '目标暂停', target_unavailable: '目标不可用或已撤权',
     suppressed: '通知已抑制', result_unknown: '结果未知', retry_limit: '已达重试上限',
 }

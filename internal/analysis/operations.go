@@ -38,34 +38,47 @@ type CaseStatus struct {
 	DueAt  time.Time `json:"due_at"` // 已生效的办理截止，不采用未批准的延期。
 }
 
-// LookupOperations 仅用授权版本中的单条告警核对当前运营资料，不信任浏览器提供的对象或事件编号。
-func LookupOperations(ctx context.Context, tx pgx.Tx, s access.Scope, db Reader, params url.Values) (Disposition, error) {
-	if !s.Allows("analysis.evidence") || !s.Allows("incidents.read") {
-		return Disposition{}, access.ErrForbidden
+// LookupAlert 仅凭会话允许的分析版本与记录号查一条原始告警，返回该版本的最早失效时间。
+// 调用方须另行检查所查业务的权限，返回前再次核对截止时刻，不接受前端指定的资产和发生时间。
+func LookupAlert(ctx context.Context, tx pgx.Tx, s access.Scope, db Reader, params url.Values) (analytics.AlertRow, time.Time, error) {
+	if !s.Allows("analysis.evidence") {
+		return analytics.AlertRow{}, time.Time{}, access.ErrForbidden
 	}
 	id, version := params.Get("alert_id"), params.Get("version")
 	if id == "" || version == "" {
-		return Disposition{}, access.ErrInvalid
+		return analytics.AlertRow{}, time.Time{}, access.ErrInvalid
 	}
 	domain := params.Get("domain")
 	view, err := Read(ctx, tx, s, db, url.Values{"domain": {domain}, "version": {version}, "alert_id": {id}, "clock": {"received"}, "limit": {"1"}})
 	if err != nil {
-		return Disposition{}, err
+		return analytics.AlertRow{}, time.Time{}, err
 	}
 	if view.Status == "limited" {
-		return Disposition{}, analysisdb.ErrBudget
+		return analytics.AlertRow{}, time.Time{}, analysisdb.ErrBudget
 	}
 	if view.Result == nil || view.ValidUntil == nil {
-		return Disposition{}, errors.New("指定分析版本不可用")
+		return analytics.AlertRow{}, time.Time{}, errors.New("指定分析版本不可用")
 	}
 	if len(view.Result.Alerts) != 1 || view.Result.Alerts[0].ID != id {
+		return analytics.AlertRow{}, time.Time{}, access.ErrForbidden
+	}
+	return view.Result.Alerts[0], *view.ValidUntil, nil
+}
+
+// LookupOperations 仅用授权版本中的单条告警核对当前运营资料，不信任浏览器提供的对象或事件编号。
+func LookupOperations(ctx context.Context, tx pgx.Tx, s access.Scope, db Reader, params url.Values) (Disposition, error) {
+	if !s.Allows("incidents.read") {
 		return Disposition{}, access.ErrForbidden
 	}
-	account, err := operations.Read(ctx, tx, s, domain)
+	alert, until, err := LookupAlert(ctx, tx, s, db, params)
 	if err != nil {
 		return Disposition{}, err
 	}
-	value := reconcile(view.Result.Alerts[0], account, *view.ValidUntil)
+	account, err := operations.Read(ctx, tx, s, params.Get("domain"))
+	if err != nil {
+		return Disposition{}, err
+	}
+	value := reconcile(alert, account, until)
 	if !value.CheckedAt.Before(value.ValidUntil) {
 		return Disposition{}, ErrExpired
 	}

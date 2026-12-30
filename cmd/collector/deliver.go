@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	deliverUsage = "collector deliver -to 回环地址:端口 -ca 文件 -cert 文件 -key 文件 计划文件 专用目录"
+	deliverUsage = "collector deliver -to 回环地址:端口 -ca 文件 -cert 文件 -key 文件 [-permit 许可文件] 计划文件 专用目录"
 	receiptLimit = 16 << 10 // 中心回执最多 16 KiB，超过上限不能按截断内容确认。
 )
 
@@ -34,6 +34,9 @@ type deliveryFailure struct {
 
 // Error 区分超时和其他传输失败。连接中断时中心可能已提交，不能据此推断接收结果。
 func (e deliveryFailure) Error() string {
+	if errors.Is(e.cause, errPermitChanged) {
+		return "设备许可已失效或变更，请核实许可及队列后按原批重试"
+	}
 	if errors.Is(e.cause, context.DeadlineExceeded) {
 		return "等待本机中心回执超时，请核对队列后按原批重试"
 	}
@@ -68,7 +71,7 @@ func localPEM(path string) ([]byte, error) {
 }
 
 // deliveryTransport 仅直连已验证的数字回环地址，不读取代理或系统信任库。每次握手单独核对客户端证书请求。
-func deliveryTransport(addr netip.AddrPort, ca, cert, key string) (*http.Transport, error) {
+func deliveryTransport(addr netip.AddrPort, ca, cert, key string) (sendRequest, error) {
 	authority, err := localPEM(ca)
 	if err != nil {
 		return nil, fmt.Errorf("读取本机测试签发机构失败，%w", err)
@@ -89,14 +92,42 @@ func deliveryTransport(addr netip.AddrPort, ca, cert, key string) (*http.Transpo
 	if err != nil {
 		return nil, fmt.Errorf("采集器证书与密钥无法配对，%w", err)
 	}
-	return &http.Transport{
-		DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: 16 << 10,
-		DialTLSContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			// 只验证服务证书时也可能握手成功。若对方未要求提供采集器证书，不发送采样。
+	return fixedTransport(addr, roots, pair, nil), nil
+}
+
+// sendRequest 只提交一条固定地址的请求，写入前调用第二个参数复核本次授权。
+type sendRequest func(*http.Request, func() bool) (*http.Response, error)
+
+// checkedConn 只包装已握手的 TLS 连接，防止授权在握手中改变后仍写出 HTTP 请求。
+type checkedConn struct {
+	net.Conn                 // 当前请求独占的 TLS 连接，生命周期由 HTTP 传输层管理。
+	ctx      context.Context // 原请求的取消信号和截止时刻。
+	allowed  func() bool     // 每次实际写入前复核原文件，不能换用新许可。
+}
+
+// Write 先检查许可再交给 TLS，连接自身的读写截止时间还限制阻塞写入。
+func (c checkedConn) Write(data []byte) (int, error) {
+	if !c.allowed() {
+		return 0, errPermitChanged
+	}
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.Conn.Write(data)
+}
+
+// fixedTransport 限定一次握手只访问给定数字端点。设备读取在证书链及地址验证之外还要核对叶证书摘要。
+func fixedTransport(addr netip.AddrPort, roots *x509.CertPool, pair tls.Certificate, verify func(tls.ConnectionState) error) sendRequest {
+	return func(req *http.Request, allowed func() bool) (*http.Response, error) {
+		// HTTP 连接池的拨号上下文可能脱离请求取消信号。每次都建立专用连接，直接绑定本次采样或交接的时限。
+		ctx := req.Context()
+		dial := func(_ context.Context, _, _ string) (net.Conn, error) {
+			// 只验证服务证书时也可能握手成功。若对方未要求提供采集器证书，不发出请求。
 			requested := false
 			config := &tls.Config{
 				ServerName: addr.Addr().String(), RootCAs: roots,
-				MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13,
+				VerifyConnection: verify,
+				MinVersion:       tls.VersionTLS13, MaxVersion: tls.VersionTLS13,
 				GetClientCertificate: func(info *tls.CertificateRequestInfo) (*tls.Certificate, error) {
 					if err := info.SupportsCertificate(&pair); err != nil {
 						return nil, err
@@ -111,20 +142,33 @@ func deliveryTransport(addr netip.AddrPort, ca, cert, key string) (*http.Transpo
 				return nil, err
 			}
 			if !requested {
-				return nil, errors.Join(errors.New("本机中心没有请求采集器证书"), conn.Close())
+				return nil, errors.Join(errNoClientAuth, conn.Close())
 			}
-			return conn, nil
-		},
-	}, nil
+			if deadline, ok := ctx.Deadline(); ok {
+				if err := conn.SetDeadline(deadline); err != nil {
+					return nil, errors.Join(err, conn.Close())
+				}
+			}
+			return checkedConn{Conn: conn, ctx: ctx, allowed: allowed}, nil
+		}
+		transport := http.Transport{DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: 16 << 10,
+			DialTLSContext: dial}
+		return transport.RoundTrip(req)
+	}
 }
 
 // deliverHead 先在锁内读取并校验队首，再释放锁提交一次。回执须同时符合发出的原文和重新加锁后的断点。
-func deliverHead(addr netip.AddrPort, transport http.RoundTripper, plan regional.Config, dir string, out io.Writer) error {
-	body, err := (queueRequest{action: "next"}).apply(dir, plan)
+func deliverHead(addr netip.AddrPort, transport sendRequest, plan regional.Config, dir, permit string, out io.Writer) error {
+	approval := deliveryPermit{path: permit}
+	body, err := (queueRequest{action: "deliver", permit: &approval}).apply(dir, plan)
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	deadline := time.Now().Add(12 * time.Second)
+	if !approval.validUntil.IsZero() && approval.validUntil.Before(deadline) {
+		deadline = approval.validUntil
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+addr.String()+"/integration/v1/regional", bytes.NewReader(body))
 	if err != nil {
@@ -132,7 +176,7 @@ func deliverHead(addr netip.AddrPort, transport http.RoundTripper, plan regional
 	}
 	req.Header.Set("Content-Type", "application/json")
 	// RoundTrip 只执行本次请求，不跟随跳转，不保存或附加人员会话。
-	resp, err := transport.RoundTrip(req)
+	resp, err := transport(req, approval.allowed)
 	if err != nil {
 		return deliveryFailure{err}
 	}
@@ -152,6 +196,13 @@ func deliverHead(addr netip.AddrPort, transport http.RoundTripper, plan regional
 	if receipt.BatchSHA256 != fmt.Sprintf("%x", sha256.Sum256(body)) {
 		return errors.New("回执与本次提交的批次摘要不一致")
 	}
+	// 若在中心处理期间撤权，已送达的内容不能撤回。保留队首，重新授权后再向中心核对同一回执。
+	if !approval.allowed() {
+		return deliveryFailure{errPermitChanged}
+	}
+	if err := ctx.Err(); err != nil {
+		return deliveryFailure{err}
+	}
 	return (queueRequest{action: "ack", receipt: receipt}).run(dir, plan, out)
 }
 
@@ -163,6 +214,7 @@ func deliverCommand(args []string, out io.Writer) error {
 	ca := flags.String("ca", "", "本机测试签发机构")
 	cert := flags.String("cert", "", "采集器证书")
 	key := flags.String("key", "", "采集器私钥")
+	permit := flags.String("permit", "", "设备采样队列的当前有效许可")
 	if flags.Parse(args) != nil || flags.NArg() != 2 || *ca == "" || *cert == "" || *key == "" {
 		return errors.New(deliverUsage)
 	}
@@ -181,6 +233,5 @@ func deliverCommand(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	defer transport.CloseIdleConnections()
-	return deliverHead(addr, transport, plan, flags.Arg(1), out)
+	return deliverHead(addr, transport, plan, flags.Arg(1), *permit, out)
 }

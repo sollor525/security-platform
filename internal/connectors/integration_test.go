@@ -221,6 +221,7 @@ func TestPostgresConnector(t *testing.T) {
 	if result.Processing != "published" || result.ObjectRef == nil {
 		t.Fatalf("未发布 %v", result)
 	}
+	checkListenerAuthority(t, pool, scope, *result.ObjectRef)
 	process := func() {
 		t.Helper()
 		if n, err := Process(ctx, pool, 2); err != nil || n != 1 {
@@ -285,15 +286,57 @@ func TestPostgresConnector(t *testing.T) {
 	if !slices.Contains(read(scope, 10, "", nil).Gaps, Gap{"nsm-east", "source_reset"}) {
 		t.Fatal("换库后未保留历史中断")
 	}
-	for i := range config.Sources {
-		if config.Sources[i].ID == "nsm-east" {
-			config.Sources[i].State = "disabled"
+	// 每个场景先取得真实收件确认，再改变授权。任何旧件都不能建立新的监听对象。
+	pending := func(key string) string {
+		t.Helper()
+		raw := replace(replace(replace(eventRaw, "export-03", key), "evt-42", "evt-"+key), "listener-7", "listener-"+key)
+		var item receipt
+		if err := strictjson.Decode(expect("POST", events, raw, cert, 201), &item); err != nil || item.SourceEpoch != key {
+			t.Fatalf("独立待办 %s 收件不符 %v", key, err)
+		}
+		return item.ReceiptID
+	}
+	mustHold := func(id string) {
+		t.Helper()
+		process()
+		if p := lookup(id); p.Processing != "held" || p.ObjectRef != nil || p.Reason == nil || *p.Reason != "source_inactive" {
+			t.Fatalf("旧待办未经原许可重新核实就被采用 %+v", p)
 		}
 	}
-	config.ExpectedRevision, err = access.Configure(ctx, pool, config)
-	if err != nil {
+	id := pending("old-declaration")
+	current := replace(capRaw, `"3"`, `"2`+strings.Repeat("0", 127)+`"`)
+	expect("PUT", caps, current, cert, 200)
+	mustHold(id)
+	id = pending("closed-epoch")
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return CloseEpoch(ctx, tx, enterprise, "nsm-east", "closed-epoch") }); err != nil {
 		t.Fatal(err)
 	}
+	mustHold(id)
+	id = pending("legacy")
+	// 模拟旧版升级前没有记录收件许可的待办。
+	if _, err := pool.Exec(ctx, `UPDATE security_platform.connector_events SET access_revision=NULL,capability_revision=NULL WHERE receipt_id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	mustHold(id)
+	setState := func(state string) {
+		t.Helper()
+		for i := range config.Sources {
+			if config.Sources[i].ID == "nsm-east" {
+				config.Sources[i].State = state
+			}
+		}
+		config.ExpectedRevision, err = access.Configure(ctx, pool, config)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	id = pending("old-access")
+	setState("disabled")
+	expect("GET", receipts+id, nil, cert, 401)
+	setState("active")
+	expect("PUT", caps, current, cert, 200)
+	mustHold(id)
+	setState("disabled")
 	expect("GET", receipts+r.ReceiptID, nil, cert, 401)
 	westCaps := replace(capRaw, "nsm-east", "nsm-west")
 	expect("PUT", caps, westCaps, other, 200)

@@ -10,7 +10,7 @@ interface Settings {
     idle_minutes: number // 会话空闲超时分钟数。
     max_minutes: number // 会话最长分钟数。
     sites: Site[]       // 站点及观察域。
-    users: Principal[]  // 本地账号。
+    users: Principal[]  // 本地及企业身份账号。
     sources: Principal[] // 已登记来源。
 }
 
@@ -31,6 +31,7 @@ interface Principal {
     domains: string[]     // 获准范围。
     permissions?: string[] // 实际人员权限。
     role?: string         // 人员角色。
+    auth_method?: 'oidc' | 'ldaps' // 仅说明身份验证方式，不返回签发地址或外部主体号。
     kind?: string         // 机器类别。
     product?: string      // 产品类型。
     owner?: string        // 机器责任组。
@@ -104,7 +105,9 @@ const labels: Record<string, string> = {
                         <thead><tr><th>名称与编号</th><th>角色或类型</th><th>观察域</th><th>权限或责任组</th><th>登记状态</th></tr></thead>
                         <tbody><tr v-for="item in group.rows" :key="item.id">
                             <td>{{ item.name }}<small>{{ item.id }}</small></td>
-                            <td>{{ labels[item.role || item.kind || ''] }} {{ item.product }}</td>
+                            <td>{{ labels[item.role || item.kind || ''] }} {{ item.product }}
+                                <small v-if="item.role">{{ item.auth_method === 'oidc' ? '单点登录' : item.auth_method === 'ldaps' ? '企业目录' : '本地账号' }}</small>
+                            </td>
                             <td>{{ item.domains.join('、') || '无' }}</td>
                             <td>{{ item.permissions?.join('、') || item.owner || '无' }}</td>
                             <td>{{ labels[item.state] }}<small v-if="item.expires_at">截止 {{ localTime(item.expires_at) }}</small></td>

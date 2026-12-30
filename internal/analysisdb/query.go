@@ -158,6 +158,7 @@ sumMapIf([if(v.severity='','unmapped',v.severity)],[toUInt64(1)],finding) AS lev
 SELECT ` + sealSQL + `,
     sumIf(v.observations,tx) AS observations, countIf(tx) AS transactions, sumIf(v.retries,tx) AS retries,
     uniqExactIf(v.call_id,tx AND v.call_id!='' AND (req OR v.match='confirmed')) AS calls,
+    uniqExactIf(v.call_id,tx AND v.call_id!='' AND v.match='confirmed') AS confirmed_calls,
     countIf(tx AND (v.call_id='' OR (NOT v.primary AND v.match!='confirmed'))) AS unmatched,
     countIf(tx AND v.match='candidate') AS candidates, countIf(req) AS requests,
     countIf(tx AND v.primary AND v.state IN ('request_only','response_only')) AS missing,
@@ -364,13 +365,14 @@ func page[T any](rows []string, total, number, limit int) ([]T, error) {
 	return result, nil
 }
 
-// result 核实分页或整份导出与全部条件聚合一致。超限的整份导出不得返回截断的前几行。
+// result 核实分页、整份导出与全部筛选结果的聚合一致。多点确认依据发布时的结论，不要求筛选后仍能看到两端。
 func (r *report) result(q Filter) (Result, error) {
 	var out Result
-	if min(r.Transactions, r.Alerts, r.Observations, r.Retries, r.Calls, r.Unmatched, r.Candidates, r.Requests,
+	if min(r.Transactions, r.Alerts, r.Observations, r.Retries, r.Calls, r.ConfirmedCalls, r.Unmatched, r.Candidates, r.Requests,
 		r.Missing, r.Conflicts, r.Responses, r.Errors, r.Durations, r.RequestSamples, r.ResponseSamples,
 		r.Deliveries, r.AlertRetries, r.Copies, r.Findings, r.Clues, r.Suppressed, r.AlertCalls, r.Incidents) < 0 ||
 		r.Transactions > maxInputs || r.Alerts > maxInputs || r.Transactions+r.Alerts > r.Count ||
+		r.ConfirmedCalls > r.Calls || r.Calls > r.Transactions || r.Calls-r.ConfirmedCalls > r.Requests ||
 		r.Requests > r.Transactions || r.Responses > r.Requests || r.Errors > r.Responses ||
 		r.Findings > r.Alerts || r.Copies > r.Deliveries || r.Incidents > r.Alerts || r.Durations > r.Requests ||
 		r.Deliveries < r.Alerts || r.Observations < r.Transactions || r.Clues > r.Alerts || r.Suppressed > r.Alerts ||
